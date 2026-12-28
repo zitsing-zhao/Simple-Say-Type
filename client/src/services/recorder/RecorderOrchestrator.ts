@@ -1,7 +1,7 @@
 import * as bridge from '../bridge'
 import { matchRealEndpoint, startCapture, stopCapture, type ActiveMicrophoneInfo } from '../audio'
 import { TrailingQuiet } from './trailingQuiet'
-import { canCaptureDirect, isWindowsWebView, tryDirectCapture, type DirectCapture } from './windowsDirect'
+import { CAPTURE_INTERRUPTED, canCaptureDirect, isWindowsWebView, tryDirectCapture, type DirectCapture } from './windowsDirect'
 import { migrateSelectedMicToNative, type NativeLevel } from '../nativeCapture'
 import { isVirtualLabel, rememberWorkingMic, resolveMicPlan, type CaptureEndpoint, type MicPlan } from '../micRouting'
 import { getProvider, MID_SESSION_DISCONNECT_ERROR, type TranscriptionProvider, type TranscriptionCallbacks, type FinalResult } from '../transcription'
@@ -2437,7 +2437,9 @@ export class RecorderOrchestrator {
       addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
       // 在悬浮窗显示错误信息，让用户知道发生了什么
       const errMsg = String(error)
-      if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: 匹配底层中文错误串
+      if (errMsg.includes(CAPTURE_INTERRUPTED)) {
+        this.overlayService.showError(t('recorder.captureInterrupted'))
+      } else if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: 匹配底层中文错误串
         this.overlayService.showError(t('recorder.microphoneUnavailable'))
       } else {
         this.overlayService.showError(t('recorder.startFailed'))
@@ -2513,7 +2515,7 @@ export class RecorderOrchestrator {
 
     if (direct) {
       if (stats?.warnings?.length) {
-        addRuntimeEvent('warn', 'audio', 'Native capture recovered from device warnings', { warnings: stats.warnings })
+        addRuntimeEvent('warn', 'audio', 'Native capture reported device warnings', { warnings: stats.warnings })
       }
       if (this.run.micLost || direct.provider !== this.provider ||
           !stats || stats.errors.length || stats.droppedCallbacks > 0
@@ -2523,7 +2525,7 @@ export class RecorderOrchestrator {
         })
         direct.provider.cancel()
         this.finishRun(runId)
-        this.overlayService.showError(t('recorder.microphoneUnavailable'))
+        this.overlayService.showError(t('recorder.captureInterrupted'))
         this.resetToIdle({ keepOverlay: true })
         return
       }

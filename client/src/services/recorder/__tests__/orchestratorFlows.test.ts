@@ -179,6 +179,7 @@ import { addRuntimeEvent } from '../../debugLog'
 import { addHistory, deleteHistory, getSetting } from '../../store'
 import { saveRecordingAudio } from '../../audioFileService'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { t } from '../../../i18n'
 import { LocalProvider } from '../../transcription/LocalProvider'
 
 let localProvider: LocalProvider | undefined
@@ -457,11 +458,11 @@ describe('Windows direct local dictation', () => {
     expect(bridge.pasteText).not.toHaveBeenCalled()
   })
 
-  it('finishes normally after a warning and a recovered device', async () => {
-    stopStats = { warnings: ['the microphone was interrupted and reopened at 48000 Hz'] }
+  it('finishes normally after a harmless warning', async () => {
+    stopStats = { warnings: ['no realtime priority'] }
     await begin()
     level()
-    event({ type: 'warning', message: 'interrupted' })
+    event({ type: 'warning', message: 'no realtime priority' })
     level()
     await flush()
     expect(orch.getState()).toBe('recording')
@@ -493,6 +494,62 @@ describe('Windows direct local dictation', () => {
     expect(commands()).toContain('native_capture_stop')
     expect(commands()).not.toContain('local_stream_finish')
     expect(bridge.pasteText).not.toHaveBeenCalled()
+  })
+
+  const shownErrors = () => vi.mocked(bridge.presentOverlay).mock.calls
+    .map(([payload]) => (payload as { errorMessage?: string }).errorMessage).filter(Boolean)
+
+  it.each([
+    ['the device is lost', { type: 'lost', reason: 'disconnected' }],
+    ['it stalls', { type: 'lost', reason: 'stalled' }],
+    ['audio is skipped', { type: 'error', message: 'the microphone skipped audio' }],
+  ])('cancels visibly without polishing when %s mid-utterance, and the next run works', async (_name, message) => {
+    Object.assign(h.state.settings, { aiEnabled: true })
+    await begin()
+    level(16000, false)
+    vi.mocked(bridge.presentOverlay).mockClear()
+    stopStats = { errors: ['audio is missing'] }
+    event(message)
+    await flush(120)
+    expect(orch.getState()).toBe('idle')
+    expect(shownErrors()).toEqual([t('recorder.captureInterrupted')])
+    expect(commands()).toContain('local_stream_cancel')
+    expect(commands()).not.toContain('local_stream_finish')
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+    emit('ptt-up')
+    stopStats = {}
+    h.state.settings.aiEnabled = false
+    emit('ptt-down')
+    await flush(100)
+    level()
+    emit('ptt-up')
+    await flush(120)
+    expect(bridge.pasteText).toHaveBeenCalledTimes(1)
+  })
+
+  it('says the recording was interrupted when that happens while the microphone is opening', async () => {
+    start = async () => { event({ type: 'lost', reason: 'disconnected' }) }
+    vi.mocked(bridge.presentOverlay).mockClear()
+    await begin()
+    expect(shownErrors()).toEqual([t('recorder.captureInterrupted')])
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
+  })
+
+  it.each(['another default', 'no default', 'a failed listing'])('does not fall back to the browser with %s', async change => {
+    let lists = 0
+    const original = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd === 'native_capture_list_devices' && lists++) {
+        if (change === 'a failed listing') throw new Error('enumeration failed')
+        return change === 'no default' ? [] : [{ ...device, uid: 'other' }]
+      }
+      return original(cmd, args)
+    })
+    start = async () => { throw new Error('NotFoundError: microphone Synthetic is not available') }
+    await begin()
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
   })
 
   it('refuses a microphone other than the verified one, without trying another', async () => {

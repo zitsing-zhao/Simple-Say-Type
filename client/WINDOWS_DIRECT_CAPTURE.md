@@ -14,10 +14,10 @@ All of these, otherwise the recording uses browser capture:
 
 - the switch is on, local recognition, plain dictation with no text selected (voice edit never uses it);
 - live captions are on (the default) and the local streaming session opens;
-- Microphone is **System default**, and Windows has exactly one default input that is not virtual;
+- Microphone is **Automatic** (the system default), and Windows has exactly one default input that is not virtual;
 - audio retention is not combined with history.
 
-The default input is resolved once and opened by its endpoint ID. If another endpoint comes back, the recording fails; no other microphone is tried. Setup failures before any audio fall back to browser capture, except a permission denial, which fails the recording.
+The default input is resolved once and opened by its endpoint ID. If another endpoint comes back, the recording fails; no other microphone is tried. Setup failures before any audio fall back to browser capture only while Windows still reports the same default input as the one just verified. A changed or unreadable default, or a permission denial, fails the recording.
 
 An explicitly chosen microphone always uses exact browser selection. If it is missing, the recording fails visibly instead of switching to the default. This applies whether the switch is on or off.
 
@@ -25,20 +25,16 @@ An explicitly chosen microphone always uses exact browser selection. If it is mi
 
 Rust feeds the local streaming session and the window only gets block counts, RMS and the trailing-quiet flag. There is no PCM archive and no batch retry. Text-only history and polishing work as before. The 150 ms tail after release is unchanged.
 
-## Faults
+## Interruptions
 
-Anything that loses audio discards the recording and pastes nothing:
+An interrupted microphone is never reopened, because a reopened stream leaves a hole. Any known or possible gap cancels the recording: nothing is recognized, polished or pasted, the overlay says **Recording interrupted. Nothing was inserted. Please say it again.**, and the next recording starts normally. That covers:
 
 - a discontinuity reported by WASAPI, or a full internal queue;
-- a device that stays silent long enough to count as stalled, even if reopening then works;
-- the device gone, or not reopened when the key is released;
-- no callbacks at all for 500 ms before release;
+- 500 ms or more without any callback, mid-recording or before release (a pause in speech does not count: a working microphone keeps delivering silence);
+- the stream ending or the device disappearing, also while the key is being released;
 - the local session closing, or a drain that does not finish within 5 s.
 
-These are only logged, and the recording finishes normally:
-
-- no real-time priority for the audio thread;
-- an ended stream that was reopened on the same endpoint. The reopen takes a moment (normally well under a second), and speech during it is missing.
+A refused real-time priority for the audio thread loses nothing. It is logged and the recording finishes normally.
 
 ## Not verified
 

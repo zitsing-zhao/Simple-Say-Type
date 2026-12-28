@@ -38,6 +38,8 @@ export function canCaptureDirect(settings: RecordingSettings): boolean {
   return isDirectCaptureOn()
 }
 
+export const CAPTURE_INTERRUPTED = 'Native capture interrupted'
+
 export interface DirectCapture {
   provider: TranscriptionProvider
   handle: NativeCaptureHandle
@@ -62,10 +64,12 @@ export async function tryDirectCapture(
     failed = true
     if (current()) onLost(reason)
   }
+  let verified = ''
   try {
     const list = await listNativeInputs()
     const defaults = list.filter(device => device.isDefault)
     if (defaults.length !== 1 || !defaults[0].uid || defaults[0].isVirtual || !current()) return null
+    verified = defaults[0].uid
     // By ID: "the default" could name another microphone by the time Rust opens it.
     const handle = await openNativeCapture(defaults[0].uid, {
       streamSessionId,
@@ -80,7 +84,7 @@ export async function tryDirectCapture(
     const { uid, name, isDefault } = handle.info
     if (failed || !current() || !isDefault || uid !== defaults[0].uid) {
       await handle.stop().catch(() => null)
-      throw new Error('Native microphone unavailable')
+      throw new Error('Native microphone unavailable') // reworded below if the audio was cut
     }
     return {
       provider, handle, streamSessionId,
@@ -89,7 +93,14 @@ export async function tryDirectCapture(
     }
   } catch (error) {
     if (!canFallback || failed || !current() || /NotAllowedError|SecurityError|access (is )?denied|permission denied/i.test(String(error))) {
-      throw new Error('Native microphone unavailable')
+      throw new Error(failed ? CAPTURE_INTERRUPTED : 'Native microphone unavailable')
+    }
+    // The browser opens "the default": only while that is still the microphone just verified.
+    if (verified) {
+      const now = (await listNativeInputs().catch(() => [])).filter(device => device.isDefault)
+      if (now.length !== 1 || now[0].uid !== verified || !current()) {
+        throw new Error('Native microphone unavailable')
+      }
     }
     addRuntimeEvent('warn', 'audio', 'Native setup unavailable before audio; using browser capture')
     return null

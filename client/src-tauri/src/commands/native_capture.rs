@@ -146,8 +146,8 @@ pub fn native_capture_list_devices() -> Result<Vec<NativeInputDevice>, String> {
 /// to that session and never to the page. The page gets
 /// `{ type: "level", samples, rms, finishedSpeaking }` for every block the session accepted, and has
 /// to acknowledge those the way it acknowledges PCM. If the session no longer takes audio, the
-/// microphone is released and `{ type: "lost", reason: "stream_closed" }` follows. Windows reopens
-/// the same endpoint by itself, so it never reports `invalidated`.
+/// microphone is released and `{ type: "lost", reason: "stream_closed" }` follows. Windows never reopens
+/// an interrupted microphone, so it never reports `invalidated`.
 #[tauri::command]
 pub async fn native_capture_start(
     device_uid: Option<String>,

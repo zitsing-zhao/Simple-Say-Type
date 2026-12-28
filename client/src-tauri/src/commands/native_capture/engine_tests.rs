@@ -126,8 +126,7 @@ impl Rig {
             stall: ms(60_000),
             probe: ms(60_000),
             page_gone: ms(60_000),
-            silent_tail: ms(60_000),
-            reopen: [ms(0); 3],
+            max_silence: ms(60_000),
             linger: ms(60_000),
         };
         Self {
@@ -309,34 +308,17 @@ fn an_unplug_that_windows_does_not_report_is_noticed_early() {
 }
 
 #[test]
-fn an_interrupted_endpoint_is_reopened_at_its_new_rate() {
+fn an_ended_stream_is_not_reopened_even_if_the_endpoint_is_still_there() {
     let mut rig = Rig::new([Ok(48_000), Ok(16_000)]);
-    let info = rig.start(false).unwrap();
-    let (first, second) = (tone(48_000, 0.255), tone(16_000, 0.255));
+    let info = rig.start(true).unwrap();
     let sink = rig.sink();
-    sink.audio(&first, 1);
+    sink.audio(&tone(48_000, 0.255), 1);
     sink.fault(Fault::Ended, "format changed".into());
-    rig.sink().audio(&second, 1);
 
-    let stats = rig.registry.stop(info.session_id).unwrap();
-    let total = expected(first.len(), 48_000) + second.len();
-    assert_eq!((rig.page.pcm().len(), stats.output_samples), (total, total as u64));
-    assert!(rig.page.lost().is_empty());
-    // A recovered interruption finishes like any other recording.
-    assert_eq!((stats.errors.len(), rig.page.json("error").len()), (0, 0));
-    assert_eq!(stats.warnings.len(), 2);
-}
-
-#[test]
-fn reopening_is_bounded() {
-    let mut rig = Rig::new([Ok(16_000), Ok(16_000), Ok(16_000), Ok(16_000)]);
-    rig.start(false).unwrap();
-    for _ in 0..=MAX_RECOVERIES {
-        rig.sink().fault(Fault::Ended, "interrupted".into());
-    }
     eventually("page told", || rig.page.lost() == ["disconnected"]);
-    assert_eq!(rig.mic.opens.load(Ordering::SeqCst), 1 + MAX_RECOVERIES as usize);
-    assert_eq!(rig.live(), 0);
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert_eq!((rig.mic.opens.load(Ordering::SeqCst), rig.live()), (1, 0));
+    assert_eq!(stats.errors, ["microphone lost: disconnected"]);
 }
 
 #[test]
@@ -370,9 +352,8 @@ fn a_discontinuity_is_fatal_even_when_the_stream_goes_on() {
 
 #[test]
 fn a_key_released_while_the_microphone_is_gone_is_not_a_complete_recording() {
-    // The stream ended and no reopen had happened yet, or none could.
+    // The stream ended and the key is released before or after the worker noticed.
     let mut rig = Rig::new([Ok(16_000)]);
-    rig.timing.reopen = [Duration::from_secs(60); 3];
     let info = rig.start(true).unwrap();
     let sink = rig.sink();
     sink.audio(&tone(16_000, 0.6), 1);
@@ -385,7 +366,7 @@ fn a_key_released_while_the_microphone_is_gone_is_not_a_complete_recording() {
 #[test]
 fn a_microphone_that_went_quiet_before_stop_lost_the_end() {
     let mut rig = Rig::new([Ok(16_000)]);
-    rig.timing.silent_tail = Duration::from_millis(30);
+    rig.timing.max_silence = Duration::from_millis(30);
     let info = rig.start(true).unwrap();
     rig.sink().audio(&tone(16_000, 0.6), 1);
     thread::sleep(Duration::from_millis(100));
@@ -394,39 +375,55 @@ fn a_microphone_that_went_quiet_before_stop_lost_the_end() {
 }
 
 #[test]
-fn a_stall_that_recovers_still_lost_audio() {
-    let mut rig = Rig::new([Ok(16_000), Ok(16_000)]);
-    rig.timing.stall = Duration::from_millis(100);
-    let info = rig.start(false).unwrap();
-    rig.sink().audio(&tone(16_000, 0.03), 1);
-    let reopened = rig.sink();
-    reopened.audio(&tone(16_000, 0.03), 1);
+fn a_hole_between_callbacks_is_fatal_although_the_stream_goes_on() {
+    let mut rig = Rig::new([Ok(16_000)]);
+    rig.timing.max_silence = Duration::from_millis(100);
+    let info = rig.start(true).unwrap();
+    let sink = rig.sink();
+    sink.audio(&tone(16_000, 0.1), 1);
+    thread::sleep(Duration::from_millis(250));
+    sink.audio(&tone(16_000, 0.1), 1);
     let stats = rig.registry.stop(info.session_id).unwrap();
-    assert!(stats.errors.iter().any(|e| e.contains("stopped delivering")), "{:?}", stats.errors);
+    assert_eq!(stats.errors.len(), 1, "{:?}", stats.errors);
+    assert_eq!(rig.page.json("error").len(), 1);
+}
+
+#[test]
+fn a_pause_in_speech_is_not_a_stall() {
+    // Speech, a pause longer than the limit, speech: the callbacks never stop, only the level drops.
+    let mut rig = Rig::new([Ok(16_000)]);
+    rig.timing.max_silence = Timing::default().max_silence;
+    rig.timing.stall = Timing::default().stall;
+    let info = rig.start(true).unwrap();
+    let sink = rig.sink();
+    let (speech, silence) = (tone(16_000, 0.01), [0.0f32; 160]);
+    for block in 0..100 {
+        sink.audio(if (10..90).contains(&block) { &silence[..] } else { &speech[..] }, 1);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert_eq!((stats.errors.len(), stats.warnings.len()), (0, 0), "{:?}", stats.errors);
+    assert!(rig.page.lost().is_empty());
+    assert_eq!(stats.output_samples, 16_000);
 }
 
 #[test]
 fn denied_access_is_never_retried() {
-    let denied = || Err(OpenError::Denied("blocked".into()));
-    let mut rig = Rig::new([denied(), Ok(16_000)]);
+    let mut rig = Rig::new([Err(OpenError::Denied("blocked".into())), Ok(16_000)]);
     assert!(rig.start(false).unwrap_err().starts_with("NotAllowedError: "));
     assert_eq!(rig.mic.opens.load(Ordering::SeqCst), 1);
-
-    let mut rig = Rig::new([Ok(16_000), denied(), Ok(16_000)]);
-    rig.start(false).unwrap();
-    rig.sink().fault(Fault::Ended, "interrupted".into());
-    eventually("page told", || rig.page.lost() == ["disconnected"]);
-    assert_eq!(rig.mic.opens.load(Ordering::SeqCst), 2);
 }
 
 #[test]
-fn a_silent_device_is_reopened_and_then_reported_as_stalled() {
-    let mut rig = Rig::new([Ok(16_000)]);
+fn a_device_that_stops_calling_back_is_reported_as_stalled() {
+    let mut rig = Rig::new([Ok(16_000), Ok(16_000)]);
     rig.timing.stall = Duration::from_millis(30);
-    rig.start(false).unwrap();
+    let info = rig.start(false).unwrap();
     rig.sink().audio(&tone(16_000, 0.03), 1);
     eventually("page told", || rig.page.lost() == ["stalled"]);
-    assert_eq!(rig.mic.opens.load(Ordering::SeqCst), 4, "one reopen, three tries");
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert_eq!(rig.mic.opens.load(Ordering::SeqCst), 1);
+    assert_eq!(stats.errors, ["microphone lost: stalled"]);
 }
 
 #[test]

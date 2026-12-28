@@ -18,8 +18,6 @@ pub type Feed = Box<dyn FnMut(&[i16]) -> Result<bool, String> + Send>;
 
 /// More than one recording plus one microphone test means the page forgot to close some.
 const MAX_SESSIONS: usize = 4;
-/// Reopens of a lost microphone per session.
-const MAX_RECOVERIES: u32 = 2;
 const MAX_ERRORS: usize = 20;
 /// Mono samples between callback and worker: 11 s at 48 kHz, 2.7 s at 192 kHz.
 const RING_SAMPLES: usize = 1 << 19;
@@ -45,10 +43,9 @@ pub struct Timing {
     /// Without audio for this long, check whether the endpoint still exists.
     pub probe: Duration,
     pub page_gone: Duration,
-    /// At stop, a microphone that has been quiet this long (no callbacks at all) lost the end.
-    pub silent_tail: Duration,
-    /// Waits before each try to reopen a lost endpoint.
-    pub reopen: [Duration; 3],
+    /// This long without any callback, between two or before stop, means audio is missing.
+    /// Quiet input does not count: a working microphone delivers silence too.
+    pub max_silence: Duration,
     /// How long a session that lost its microphone waits for the page to stop it.
     pub linger: Duration,
 }
@@ -65,8 +62,7 @@ impl Default for Timing {
             stall: STALL_AFTER,
             probe: ms(500),
             page_gone: PAGE_GONE_AFTER,
-            silent_tail: ms(500),
-            reopen: [ms(0), ms(150), ms(500)],
+            max_silence: ms(500),
             linger: ms(60_000),
         }
     }
@@ -103,7 +99,7 @@ impl std::fmt::Display for OpenError {
 pub trait Backend: Send + 'static {
     /// Dropping it stops the callbacks before returning.
     type Stream;
-    /// Opens and starts the microphone. After the first success it must always be the same endpoint.
+    /// Opens and starts the microphone. Called once per session.
     fn open(&mut self, sink: Sink) -> Result<(Opened, Self::Stream), OpenError>;
     fn endpoint_present(&mut self) -> bool;
 }
@@ -171,7 +167,8 @@ pub enum Fault {
     Notice,
     /// The stream goes on, but audio is missing. Fatal.
     Gap,
-    /// No more audio will come from this stream. Only fatal if it cannot be reopened in time.
+    /// No more audio will come from this stream. Fatal: what is said from here on is lost, and a
+    /// reopened stream would leave a hole.
     Ended,
 }
 
@@ -199,11 +196,14 @@ impl Sink {
             return;
         }
         let counters = &self.shared.counters;
+        let now = self.shared.now().as_millis() as u64;
+        let previous = counters.last_callback_ms.swap(now, Ordering::Relaxed);
         if counters.callbacks.fetch_add(1, Ordering::Relaxed) == 0 {
-            counters.first_callback_ms_plus1.store(self.shared.now().as_millis() as u64 + 1, Ordering::Relaxed);
+            counters.first_callback_ms_plus1.store(now + 1, Ordering::Relaxed);
+        } else if u128::from(now.saturating_sub(previous)) >= self.shared.max_silence.as_millis() {
+            counters.gap.store(true, Ordering::Release);
         }
         counters.input_frames.fetch_add(frames as u64, Ordering::Relaxed);
-        counters.last_callback_ms.store(self.shared.now().as_millis() as u64, Ordering::Relaxed);
         let scale = 1.0 / channels as f32;
         let mono = data.chunks_exact(channels).map(|frame| {
             let sample = frame.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() * scale;
@@ -237,6 +237,7 @@ const DISCARD: u8 = 2;
 pub struct Shared {
     mode: AtomicU8,
     opened_at: Instant,
+    max_silence: Duration,
     last_ack_ms: AtomicU64,
     counters: Counters,
     /// Audio was lost: the result must not be used as if it were complete.
@@ -402,8 +403,7 @@ impl Output {
     }
 }
 
-/// One opened stream with its own queue and resampler. Reopening starts a new one, because the
-/// device may come back with another sample rate.
+/// The opened stream with its queue and resampler.
 struct Segment<S> {
     stream: Option<S>,
     ring: Arc<Ring>,
@@ -486,7 +486,6 @@ fn run<B: Backend>(
     let mut stall_at = shared.now() + timing.first_audio;
     let mut probe_at = Duration::MAX;
     let mut linger_until = Duration::MAX;
-    let mut recoveries = 0;
 
     loop {
         match shared.mode() {
@@ -496,7 +495,7 @@ fn run<B: Backend>(
                     let callbacks = &shared.counters.callbacks;
                     let last = Duration::from_millis(shared.counters.last_callback_ms.load(Ordering::Relaxed));
                     let silent = callbacks.load(Ordering::Relaxed) > 0
-                        && shared.now().saturating_sub(last) >= timing.silent_tail;
+                        && shared.now().saturating_sub(last) >= timing.max_silence;
                     let dead = segment.dead.clone();
                     segment.finish(out, timing.last_packet);
                     if silent || dead.load(Ordering::Acquire) {
@@ -545,26 +544,12 @@ fn run<B: Backend>(
             continue;
         }
 
+        // Never reopened: whatever happened here, part of the recording is missing.
         if let Some(segment) = segment.take() {
             segment.finish(out, Duration::ZERO);
         }
-        let reopened = if out.refused || recoveries == MAX_RECOVERIES {
-            None
-        } else {
-            recoveries += 1;
-            reopen(&mut backend, out, timing)
-        };
-        let now = shared.now();
-        if let Some(new) = reopened {
-            // An ended stream is reopened within moments. A stalled one was silent for seconds.
-            if stalled {
-                out.error("the microphone stopped delivering audio; part of the recording is missing");
-            }
-            segment = Some(new);
-            stall_at = now + timing.first_audio;
-            probe_at = Duration::MAX;
-        } else if shared.mode() != RUN {
-            out.error("the microphone was interrupted and not reopened; the end of the recording is missing");
+        if shared.mode() != RUN {
+            out.error("the microphone was interrupted; the end of the recording is missing");
         } else {
             let reason = if out.refused {
                 "stream_closed"
@@ -575,33 +560,10 @@ fn run<B: Backend>(
             };
             shared.note_error(&format!("microphone lost: {reason}"));
             out.lost(reason);
-            linger_until = now + timing.linger;
+            linger_until = shared.now() + timing.linger;
         }
     }
     out.json(serde_json::json!({ "type": "end" }));
-}
-
-/// The same endpoint again, never another one. `None` = it is gone, or the session was told to end.
-fn reopen<B: Backend>(backend: &mut B, out: &Output, timing: &Timing) -> Option<Segment<B::Stream>> {
-    for wait in timing.reopen {
-        out.shared.pause(wait);
-        if out.shared.mode() != RUN || !backend.endpoint_present() {
-            return None;
-        }
-        match Segment::open(backend, &out.shared) {
-            Ok((opened, segment)) => {
-                out.warning(&format!("the microphone was interrupted and reopened at {} Hz", opened.rate));
-                return Some(segment);
-            }
-            Err(e) => {
-                out.warning(&e.to_string());
-                if matches!(e, OpenError::Denied(_)) {
-                    return None;
-                }
-            }
-        }
-    }
-    None
 }
 
 struct Session {
@@ -643,6 +605,7 @@ impl Registry {
         let shared = Arc::new(Shared {
             mode: AtomicU8::new(RUN),
             opened_at: Instant::now(),
+            max_silence: timing.max_silence,
             last_ack_ms: AtomicU64::new(0),
             counters: Counters::default(),
             errors: Mutex::new(Vec::new()),
