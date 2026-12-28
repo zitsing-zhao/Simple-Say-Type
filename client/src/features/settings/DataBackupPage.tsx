@@ -6,6 +6,7 @@ import { History, HardDriveDownload } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { getSetting, setSetting } from '@/services/store'
+import { setHistorySettingsCache } from '@/services/recorder'
 import type { TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import BackupSection from './BackupSection'
@@ -33,8 +34,8 @@ const LOG_OPTIONS = [
 
 export default function DataBackupPage() {
   const t = useT()
-  const [historyEnabled, setHistoryEnabled] = useState(true)
-  const [audioRetentionEnabled, setAudioRetentionEnabled] = useState(true)
+  const [historyEnabled, setHistoryEnabled] = useState(false)
+  const [audioRetentionEnabled, setAudioRetentionEnabled] = useState(false)
   const [audioRetentionDays, setAudioRetentionDays] = useState(-1)
   const [logRetentionDays, setLogRetentionDays] = useState(30)
   // 读回之前控件先隐藏、不带过渡（pitfalls 11 的 ready / animate 两个标志）
@@ -46,8 +47,8 @@ export default function DataBackupPage() {
     // 每项自带 catch：Promise.all 一项失败就会提前放行 ready，其余项还没回来
     void (async () => {
       const [history, retention, audioDays, logDays] = await Promise.all([
-        getSetting('historyEnabled', true).catch(() => true),
-        getSetting('audioRetentionEnabled', true).catch(() => true),
+        getSetting('historyEnabled', false).catch(() => false),
+        getSetting('audioRetentionEnabled', false).catch(() => false),
         getSetting('audioRetentionDays', -1).catch(() => -1),
         getSetting('logRetentionDays', 30).catch(() => 30),
       ])
@@ -67,6 +68,7 @@ export default function DataBackupPage() {
   const toggleHistory = async () => {
     const next = !historyEnabled
     setHistoryEnabled(next)
+    setHistorySettingsCache({ historyEnabled: next })
     await setSetting('historyEnabled', next)
   }
 
@@ -75,12 +77,14 @@ export default function DataBackupPage() {
   const handleAudioChange = async (choice: AudioRetentionChoice) => {
     if (choice === 'off') {
       setAudioRetentionEnabled(false)
+      setHistorySettingsCache({ audioRetentionEnabled: false })
       await setSetting('audioRetentionEnabled', false)
       return
     }
     const days = Number(choice)
     setAudioRetentionEnabled(true)
     setAudioRetentionDays(days)
+    setHistorySettingsCache({ audioRetentionEnabled: true })
     await Promise.all([
       setSetting('audioRetentionEnabled', true),
       setSetting('audioRetentionDays', days),

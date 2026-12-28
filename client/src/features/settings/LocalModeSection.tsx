@@ -16,6 +16,7 @@ import { Segmented } from '@/components/ui/segmented'
 import { Select } from '@/components/ui/select'
 import { Modal } from '@/components/ui/modal'
 import { getSetting, setSetting } from '@/services/store'
+import { getDefault } from '@/services/defaults'
 import { refreshModeStatus } from '@/stores/modeStatus'
 import { reconnectProvider } from '@/services/recorder'
 import { describeDownloadError } from '@/lib/errorMessages'
@@ -929,7 +930,8 @@ export function LocalModeAdvancedSection() {
   const [accelerator, setAccelerator] = useState('auto')
   /** GgufDevice.id，'' = 自动。只在多显卡机器上有界面，见下面 showGpuPicker。 */
   const [gpuDevice, setGpuDevice] = useState('')
-  const [unloadIdleMinutes, setUnloadIdleMinutes] = useState(0)
+  const defaultUnloadIdleMinutes = getDefault<number>('localAsr.unloadIdleMinutes', 10)
+  const [unloadIdleMinutes, setUnloadIdleMinutes] = useState(defaultUnloadIdleMinutes)
   const [devices, setDevices] = useState<GgufDevice[]>([])
   const [currentBackend, setCurrentBackend] = useState<string | null>(null)
   const [currentDevice, setCurrentDevice] = useState<string | null>(null)
@@ -956,10 +958,19 @@ export function LocalModeAdvancedSection() {
 
   useEffect(() => {
     void (async () => {
-      setAsrLanguage(await getSetting('localAsr.language', 'auto') as string)
-      setAccelerator(await getSetting('localAsr.accelerator', 'auto') as string)
-      setGpuDevice(await getSetting('localAsr.gpuDevice', '') as string)
-      setUnloadIdleMinutes(Number(await getSetting('localAsr.unloadIdleMinutes', 0)) || 0)
+      const [lang, accel, gpu, rawIdle] = await Promise.all([
+        getSetting('localAsr.language', 'auto'),
+        getSetting('localAsr.accelerator', 'auto'),
+        getSetting('localAsr.gpuDevice', ''),
+        getSetting<number>('localAsr.unloadIdleMinutes'),
+      ])
+      setAsrLanguage(lang as string)
+      setAccelerator(accel as string)
+      setGpuDevice(gpu as string)
+      const parsedIdle = Number(rawIdle)
+      setUnloadIdleMinutes(
+        Number.isFinite(parsedIdle) && parsedIdle >= 0 ? parsedIdle : defaultUnloadIdleMinutes,
+      )
       await refreshDiagnostics()
     })()
   }, [])

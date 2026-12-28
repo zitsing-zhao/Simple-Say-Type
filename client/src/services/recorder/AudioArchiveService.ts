@@ -55,33 +55,42 @@ export class AudioArchiveService {
    * 返回本代的 recordId：所有终态路径（正常 final / 空识别 / 报错 / 超时兜底）都必须用
    * take 取回它，绝不再自己生成 id、自己保存一遍。
    */
-  begin(runId: number, chunks: ArrayBuffer[]): string {
+  begin(
+    runId: number,
+    chunks: ArrayBuffer[],
+    options?: { historyEnabled?: boolean; audioRetentionEnabled?: boolean },
+  ): string {
     const recordId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
-    const promise = (async (): Promise<string | null> => {
-      try {
-        if (chunks.length === 0) return null
-        const [historyEnabled, retentionEnabled] = await Promise.all([
-          getSetting('historyEnabled', true),
-          getSetting('audioRetentionEnabled', true),
-        ])
-        if (!historyEnabled || !retentionEnabled) return null
-        const savedPath = await saveRecordingAudio(recordId, chunks)
-        addRuntimeEvent('info', 'recorder', 'Recording audio archived', {
-          runId,
-          recordId,
-          saved: Boolean(savedPath),
-          chunks: chunks.length,
-        })
-        return savedPath
-      } catch (error) {
-        addRuntimeEvent('warn', 'recorder', 'Failed to archive recording audio', {
-          runId,
-          recordId,
-          error: String(error),
-        })
-        return null
-      }
-    })()
+    const fastDisabled = options?.historyEnabled === false || options?.audioRetentionEnabled === false
+    const promise: Promise<string | null> = fastDisabled || chunks.length === 0
+      ? Promise.resolve(null)
+      : (async (): Promise<string | null> => {
+        try {
+          const historyEnabled = options?.historyEnabled !== undefined
+            ? options.historyEnabled
+            : await getSetting('historyEnabled', false)
+          if (!historyEnabled) return null
+          const retentionEnabled = options?.audioRetentionEnabled !== undefined
+            ? options.audioRetentionEnabled
+            : await getSetting('audioRetentionEnabled', false)
+          if (!retentionEnabled) return null
+          const savedPath = await saveRecordingAudio(recordId, chunks)
+          addRuntimeEvent('info', 'recorder', 'Recording audio archived', {
+            runId,
+            recordId,
+            saved: Boolean(savedPath),
+            chunks: chunks.length,
+          })
+          return savedPath
+        } catch (error) {
+          addRuntimeEvent('warn', 'recorder', 'Failed to archive recording audio', {
+            runId,
+            recordId,
+            error: String(error),
+          })
+          return null
+        }
+      })()
     this.archives.set(runId, { runId, recordId, promise, discarded: false })
     // 正常情况下每条存档都会被某个终态取走；关掉历史等分支不会取，这里兜一下上限。
     if (this.archives.size > 8) {
@@ -97,9 +106,18 @@ export class AudioArchiveService {
    * 正常路径由 stopRecording 发起；错误可能在**录音进行中**就到达（连接断开），那时还没
    * 走到 stopRecording，必须在这里补一次，否则这段音频没人保存。
    */
-  ensure(runId: number, chunks: ArrayBuffer[]): void {
+  ensure(
+    runId: number,
+    chunks: ArrayBuffer[],
+    options?: { historyEnabled?: boolean; audioRetentionEnabled?: boolean },
+  ): void {
     if (this.archives.has(runId)) return
-    this.begin(runId, chunks)
+    this.begin(runId, chunks, options)
+  }
+
+  /** 移除本代已结束且不需要读取的占位存档（如关闭历史记录时）。 */
+  clear(runId: number): void {
+    this.archives.delete(runId)
   }
 
   /** 取回本代已存档的音频；返回 null 表示这一代没有存档（例如时长不足没进 processing）。 */

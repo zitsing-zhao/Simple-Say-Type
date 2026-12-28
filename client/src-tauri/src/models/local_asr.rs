@@ -104,6 +104,8 @@ async fn transcribe_samples(
     let gpu = gpu_device.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
         use crate::providers::diag;
+        // 整个 VAD + 分块识别期间保护模型不被空闲守护线程卸载，并在结束时刷新活动时间。
+        let _active_session = gguf_asr::enter_active_session();
         let lang = language.as_deref().unwrap_or("auto");
         let start = Instant::now();
         let audio_sec = samples.len() as f64 / SR as f64;

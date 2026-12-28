@@ -125,6 +125,9 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 识别一段音频。抽成 trait 是为了让定稿 / 复用的逻辑能不加载模型地测。
 trait Decoder {
+    /// 会话刚打开时尽早预热/重载模型（应对空闲卸载后的冷启动）。单测 `FakeDecoder` 默认空操作。
+    fn preload(&mut self) {}
+
     fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String>;
 
     /// 当前是否开启语种自动检测（用于首条字幕防误判闪现）。
@@ -141,11 +144,31 @@ trait Decoder {
     fn on_session_end(&mut self) {}
 }
 
-struct EngineDecoder(EngineArgs);
+struct EngineDecoder {
+    args: EngineArgs,
+    /// 整个流式会话期间保护模型不被空闲卸载，会话结束或取消时自动释放并刷新活动时间。
+    _session_guard: gguf_asr::ActiveSessionGuard,
+}
+
+impl EngineDecoder {
+    fn new(args: EngineArgs) -> Self {
+        Self {
+            args,
+            _session_guard: gguf_asr::enter_active_session(),
+        }
+    }
+}
 
 impl Decoder for EngineDecoder {
+    fn preload(&mut self) {
+        let a = &self.args;
+        if let Err(e) = gguf_asr::preload(&a.model_id, &a.accelerator, &a.gpu_device) {
+            log::warn!("[local/stream] early model preload failed: {}", e);
+        }
+    }
+
     fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
-        let a = &self.0;
+        let a = &self.args;
         gguf_asr::transcribe_cancellable_with_meta(
             &a.model_id,
             &a.language,
@@ -158,11 +181,11 @@ impl Decoder for EngineDecoder {
     }
 
     fn is_auto_language(&self) -> bool {
-        matches!(self.0.language.as_str(), "" | "auto")
+        matches!(self.args.language.as_str(), "" | "auto")
     }
 
     fn finalize(&mut self, samples: &[f32], text: String, cancel: Option<&CancelToken>) -> Result<String, String> {
-        let a = &self.0;
+        let a = &self.args;
         gguf_asr::restore_punctuation(
             &a.model_id,
             &a.language,
@@ -575,6 +598,13 @@ fn worker_loop_with_stats(
     // 上一轮取音频的时刻：它之后到的声音最早也要这一轮才上屏
     let mut last_snap: Option<Instant> = None;
 
+    // 会话一打开就尽早预热/重载模型（若因空闲被卸载，把加载重叠到开口说话阶段，
+    // 不必等到首段 250ms 语音到齐才开始加载）。模型已在内存时为快速缓存命中。
+    let canceled_before_preload = shared.input.lock().map(|i| i.canceled).unwrap_or(false);
+    if !canceled_before_preload {
+        decoder.preload();
+    }
+
     loop {
         // 等到「新音频够多且到了间隔」或者「收尾 / 取消」
         let min_new = if last_tick_decoded {
@@ -759,12 +789,13 @@ pub async fn local_stream_open(
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let shared = Arc::new(Shared::new());
     let cancel = CancelToken::new();
+    let decoder = EngineDecoder::new(args);
     let worker = {
         let shared = Arc::clone(&shared);
         let cancel = cancel.clone();
         std::thread::Builder::new()
             .name(format!("local-asr-stream-{id}"))
-            .spawn(move || worker_loop(id, Some(app), shared, cancel, EngineDecoder(args)))
+            .spawn(move || worker_loop(id, Some(app), shared, cancel, decoder))
             .map_err(|e| format!("Failed to start the local streaming worker: {e}"))?
     };
     let previous = {
@@ -1294,7 +1325,7 @@ mod tests {
         let cancel = CancelToken::new();
         let h = {
             let (s, c) = (Arc::clone(&shared), cancel.clone());
-            std::thread::spawn(move || worker_loop_with_stats(7, None, s, c, EngineDecoder(args)))
+            std::thread::spawn(move || worker_loop_with_stats(7, None, s, c, EngineDecoder::new(args)))
         };
         for frame in audio.chunks(SR / 5) {
             shared.input.lock().unwrap().samples.extend_from_slice(frame);
@@ -1372,7 +1403,7 @@ mod tests {
         let cancel = CancelToken::new();
         let h = {
             let (s, c) = (Arc::clone(&shared), cancel.clone());
-            std::thread::spawn(move || worker_loop(9, None, s, c, EngineDecoder(args)))
+            std::thread::spawn(move || worker_loop(9, None, s, c, EngineDecoder::new(args)))
         };
         for frame in audio.chunks(SR / 5) {
             shared.input.lock().unwrap().samples.extend_from_slice(frame);
@@ -1517,7 +1548,7 @@ mod tests {
             ("zh_chenggong", &zh_norm[2150 * SR / 1000..]),
         ] {
             let mut p = Progress::default();
-            let mut d = EngineDecoder(EngineArgs {
+            let mut d = EngineDecoder::new(EngineArgs {
                 model_id: model_id.into(),
                 language: "auto".into(),
                 accelerator: "cpu".into(),
@@ -1548,7 +1579,7 @@ mod tests {
         // 英文流式首条应立即出英文、不含假名
         {
             let mut p = Progress::default();
-            let mut d = EngineDecoder(EngineArgs {
+            let mut d = EngineDecoder::new(EngineArgs {
                 model_id: model_id.into(),
                 language: "auto".into(),
                 accelerator: "cpu".into(),
@@ -1576,7 +1607,7 @@ mod tests {
         mixed.extend(std::iter::repeat(0.0f32).take(SR / 2));
         mixed.extend_from_slice(&en[..3 * SR]);
         let mut p = Progress::default();
-        let mut d = EngineDecoder(EngineArgs {
+        let mut d = EngineDecoder::new(EngineArgs {
             model_id: model_id.into(),
             language: "auto".into(),
             accelerator: "cpu".into(),
@@ -1595,5 +1626,43 @@ mod tests {
             "mixed zh+en failed: {final_mixed:?}"
         );
         gguf_asr::unload();
+    }
+
+    #[test]
+    fn worker_preloads_model_on_session_open_before_audio_arrives() {
+        struct PreloadSpy {
+            preloads: Arc<AtomicU64>,
+        }
+        impl Decoder for PreloadSpy {
+            fn preload(&mut self) {
+                self.preloads.fetch_add(1, Ordering::SeqCst);
+            }
+            fn decode(&mut self, _samples: &[f32], _cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
+                Ok(DecodeOutput::default())
+            }
+        }
+
+        let preloads = Arc::new(AtomicU64::new(0));
+        let shared = Arc::new(Shared::new());
+        {
+            let mut input = shared.input.lock().unwrap();
+            input.finishing = true;
+        }
+        let spy = PreloadSpy { preloads: Arc::clone(&preloads) };
+        let res = worker_loop(1, None, Arc::clone(&shared), CancelToken::new(), spy);
+        assert!(res.is_ok());
+        assert_eq!(preloads.load(Ordering::SeqCst), 1);
+
+        // Already canceled before worker starts: skip preload.
+        let preloads_canceled = Arc::new(AtomicU64::new(0));
+        let shared_canceled = Arc::new(Shared::new());
+        {
+            let mut input = shared_canceled.input.lock().unwrap();
+            input.canceled = true;
+        }
+        let spy_canceled = PreloadSpy { preloads: Arc::clone(&preloads_canceled) };
+        let res_canceled = worker_loop(2, None, Arc::clone(&shared_canceled), CancelToken::new(), spy_canceled);
+        assert!(res_canceled.is_err());
+        assert_eq!(preloads_canceled.load(Ordering::SeqCst), 0);
     }
 }

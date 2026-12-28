@@ -41,6 +41,10 @@ export interface RecordingSettings {
   polishStyle: PolishStyle | null
   /** Personal words and the ways recognition mishears them. */
   vocabulary: VocabularyEntry[]
+  /** Whether to save history records (default false). */
+  historyEnabled: boolean
+  /** Whether to archive recorded audio files alongside history (default false). */
+  audioRetentionEnabled: boolean
 }
 
 /** 第一次读回存储之前用的值。 */
@@ -64,5 +68,7 @@ export function defaultRecordingSettings(): RecordingSettings {
     tapToToggle: true,
     polishStyle: null,
     vocabulary: [],
+    historyEnabled: false,
+    audioRetentionEnabled: false,
   }
 }

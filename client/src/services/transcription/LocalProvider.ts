@@ -73,39 +73,40 @@ export class LocalProvider extends BufferedProvider {
    * 里该模型是否 complete，避免同屏两处结论不同。
    */
   protected async onConnect(callbacks: TranscriptionCallbacks): Promise<boolean> {
-    const modelId = await getSetting('localAsr.modelId', 'sensevoice-small-gguf') as string
+    const [modelId, accelerator, gpuDevice, modelsResult] = await Promise.all([
+      getSetting('localAsr.modelId', 'sensevoice-small-gguf') as Promise<string>,
+      getSetting('localAsr.accelerator', 'auto') as Promise<string>,
+      getSetting('localAsr.gpuDevice', '') as Promise<string>,
+      invoke<{ id: string; complete: boolean }[]>('list_downloaded_models')
+        .then((models) => ({ ok: true as const, models }))
+        .catch((err) => ({ ok: false as const, err })),
+    ])
     if (!modelId) {
       addRuntimeEvent('warn', 'local', 'No local model selected; provider is not ready')
       callbacks.onReady?.({ asr: false, llm: false })
       return false
     }
 
-    let downloaded = false
-    try {
-      const models = await invoke<{ id: string; complete: boolean }[]>('list_downloaded_models')
-      downloaded = models.some((m) => m.id === modelId && m.complete)
-    } catch (err) {
+    if (!modelsResult.ok) {
       // 读不到列表时不敢断言就绪：宁可拦下并提示，也别录完才失败
-      addRuntimeEvent('warn', 'local', 'Could not read local model list; provider is not ready', { error: String(err) })
+      addRuntimeEvent('warn', 'local', 'Could not read local model list; provider is not ready', { error: String(modelsResult.err) })
       callbacks.onReady?.({ asr: false, llm: false })
       return false
     }
 
+    const downloaded = modelsResult.models.some((m) => m.id === modelId && m.complete)
     if (!downloaded) {
       addRuntimeEvent('warn', 'local', 'Selected local model is not downloaded; provider is not ready', { modelId })
       callbacks.onReady?.({ asr: false, llm: false })
       return false
     }
 
-    // 已下载：预加载失败（如文件损坏、显卡后端异常）不代表不能用，
-    // 真正的失败会在识别阶段带着具体原因报出来，这里仍按就绪处理。
-    try {
-      const accelerator = await getSetting('localAsr.accelerator', 'auto') as string
-      const gpuDevice = await getSetting('localAsr.gpuDevice', '') as string
-      await invoke<string>('preload_local_model', { modelId, accelerator, gpuDevice })
-    } catch (err) {
+    // 已下载：后台触发预热/重载，不阻塞录音启动（空闲卸载后的冷重载与麦克风开启/说话并行，
+    // 引擎内部通过 CACHE 锁与后续流式或整段识别互斥复用，不会重复加载）。
+    // 预加载失败（如文件损坏、显卡后端异常）不代表不能用，真正原因留给识别阶段报出来。
+    void invoke<string>('preload_local_model', { modelId, accelerator, gpuDevice }).catch((err) => {
       addRuntimeEvent('warn', 'local', 'Local model preload failed; provider remains marked ready', { error: String(err) })
-    }
+    })
     callbacks.onReady?.({ asr: true, llm: false })
     return true
   }
@@ -235,9 +236,12 @@ export class LocalProvider extends BufferedProvider {
   private async prepareRun(opts: StartOptions): Promise<void> {
     const runId = opts.runId
     try {
-      const settingOn = Boolean(await getSetting('streamingDisplayEnabled', false))
-      if (!this.isRunCurrent(runId)) return
-      const engine = await readEngineSettings()
+      const [settingOn, engine] = await Promise.all([
+        opts.streamingDisplay
+          ? Promise.resolve(true)
+          : getSetting('streamingDisplayEnabled', false).then(Boolean),
+        readEngineSettings(),
+      ])
       if (!this.isRunCurrent(runId) || !engine.modelId) return
       if (!(settingOn || opts.streamingDisplay)) {
         void invoke('preload_local_model', {

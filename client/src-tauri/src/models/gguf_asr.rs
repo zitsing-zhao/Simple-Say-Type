@@ -1428,9 +1428,53 @@ impl Drop for ActivityGuard {
     }
 }
 
+/// 当前正在进行的本地识别/流式会话数。大于 0 时禁止空闲卸载，避免在等待 VAD、
+/// 停顿间隙或切块之间把模型卸掉。
+static ACTIVE_SESSIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// 活动会话守卫：进入本地流式/整段识别时创建，结束或取消时自动释放并刷新最后活动时间。
+pub(crate) struct ActiveSessionGuard;
+
+impl Drop for ActiveSessionGuard {
+    fn drop(&mut self) {
+        touch_activity();
+        ACTIVE_SESSIONS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn enter_active_session() -> ActiveSessionGuard {
+    ACTIVE_SESSIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    touch_activity();
+    ActiveSessionGuard
+}
+
+/// 解析持久化配置中的空闲卸载分钟数：
+/// - 未设置（Null）或非法值回落到 `defaults::LOCAL_ASR_UNLOAD_IDLE_MINUTES`；
+/// - 显式 `0`（永不卸载）及已有合法正整数偏好原样保留。
+pub fn resolve_idle_unload_minutes(stored: &serde_json::Value) -> u64 {
+    stored
+        .as_u64()
+        .unwrap_or(crate::defaults::LOCAL_ASR_UNLOAD_IDLE_MINUTES)
+}
+
+/// 纯判定函数：给定当前配置、活动会话数与最近使用时间，是否应当执行空闲卸载。
+fn should_unload_for_idle(
+    idle_minutes: u64,
+    active_sessions: usize,
+    last_use_ms: u64,
+    current_ms: u64,
+) -> bool {
+    if idle_minutes == 0 || active_sessions > 0 || last_use_ms == 0 {
+        return false;
+    }
+    let idle_ms = idle_minutes.saturating_mul(60).saturating_mul(1000);
+    current_ms.saturating_sub(last_use_ms) >= idle_ms
+}
+
 /// 当前空闲卸载配置。0 = 永不自动卸载；设置页可动态改为 10 / 30 / 60。
 static IDLE_UNLOAD_MINUTES: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+    std::sync::atomic::AtomicU64::new(crate::defaults::LOCAL_ASR_UNLOAD_IDLE_MINUTES);
 static IDLE_UNLOADER_STARTED: std::sync::Once = std::sync::Once::new();
 
 pub fn set_idle_unload_minutes(idle_minutes: u64) {
@@ -1443,19 +1487,18 @@ pub fn set_idle_unload_minutes(idle_minutes: u64) {
 }
 
 /// 启动唯一的空闲守护线程。线程每轮读取最新配置，因此设置页修改后立即生效，
-/// 无需重复创建线程。到期判断与 cache.take 在同一次加锁内完成；若推理正在运行，
-/// 守护线程会等待推理释放锁，再看到 ActivityGuard 刷新的时间，不会误卸载。
-///
-/// 卸载后的第一次转写需要重新加载和预热（大模型约数秒）；默认值 0 让模型常驻，
-/// 内存紧张的用户可主动选择空闲 10 / 30 / 60 分钟后释放。
+/// 无需重复创建线程。到期判断与 cache.take 在同一次加锁内完成；若推理或流式会话正在运行，
+/// 守护线程不会误卸载，并等待会话结束重新计时。
 pub fn spawn_idle_unloader(initial_idle_minutes: u64) {
     set_idle_unload_minutes(initial_idle_minutes);
     IDLE_UNLOADER_STARTED.call_once(|| {
         std::thread::spawn(|| loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
-            // 配置为 0 时避免无意义地争用推理锁；拿到锁后还会再读一次，防止
-            // 用户恰在这段间隙切换为“不自动卸载”却仍按旧配置卸载一次。
-            if IDLE_UNLOAD_MINUTES.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            // 配置为 0 或存在活动会话时避免无意义地争用推理锁；拿到锁后还会再读一次，
+            // 防止用户切换为“不自动卸载”或新会话刚启动时仍按旧状态误卸载。
+            if IDLE_UNLOAD_MINUTES.load(std::sync::atomic::Ordering::SeqCst) == 0
+                || ACTIVE_SESSIONS.load(std::sync::atomic::Ordering::SeqCst) > 0
+            {
                 continue;
             }
 
@@ -1466,18 +1509,15 @@ pub fn spawn_idle_unloader(initial_idle_minutes: u64) {
                     continue;
                 }
             };
-            let idle_minutes =
-                IDLE_UNLOAD_MINUTES.load(std::sync::atomic::Ordering::SeqCst);
-            if idle_minutes == 0 {
-                continue;
-            }
-            let idle_ms = idle_minutes.saturating_mul(60).saturating_mul(1000);
             if cache.is_none() {
                 continue;
             }
-
+            let idle_minutes =
+                IDLE_UNLOAD_MINUTES.load(std::sync::atomic::Ordering::SeqCst);
+            let active_sessions =
+                ACTIVE_SESSIONS.load(std::sync::atomic::Ordering::SeqCst);
             let last = LAST_USE_MS.load(std::sync::atomic::Ordering::Relaxed);
-            if last == 0 || now_ms().saturating_sub(last) < idle_ms {
+            if !should_unload_for_idle(idle_minutes, active_sessions, last, now_ms()) {
                 continue;
             }
 
@@ -2604,5 +2644,50 @@ mod tests {
         let zh_after = transcribe(id, "auto", "cpu", "", &zh, SR_U).unwrap();
         assert_eq!(zh_after, "语音输入法测试成功。");
         unload();
+    }
+
+    #[test]
+    fn resolve_idle_unload_minutes_uses_default_for_unset_and_preserves_zero_and_prefs() {
+        let default_min = crate::defaults::LOCAL_ASR_UNLOAD_IDLE_MINUTES;
+        assert_eq!(resolve_idle_unload_minutes(&serde_json::Value::Null), default_min);
+        assert_eq!(resolve_idle_unload_minutes(&serde_json::json!("bad")), default_min);
+        assert_eq!(resolve_idle_unload_minutes(&serde_json::json!(-1)), default_min);
+        assert_eq!(resolve_idle_unload_minutes(&serde_json::json!(0)), 0);
+        assert_eq!(resolve_idle_unload_minutes(&serde_json::json!(10)), 10);
+        assert_eq!(resolve_idle_unload_minutes(&serde_json::json!(30)), 30);
+        assert_eq!(resolve_idle_unload_minutes(&serde_json::json!(60)), 60);
+    }
+
+    #[test]
+    fn should_unload_for_idle_protects_active_sessions_and_zero_setting() {
+        let ten_min_ms = 10 * 60 * 1000;
+        let t0 = 1_700_000_000_000u64;
+        // 0 = never unload
+        assert!(!should_unload_for_idle(0, 0, t0, t0 + ten_min_ms * 10));
+        // Active session prevents unload even well past idle threshold
+        assert!(!should_unload_for_idle(10, 1, t0, t0 + ten_min_ms * 2));
+        // Uninitialized timestamp never unloads
+        assert!(!should_unload_for_idle(10, 0, 0, t0 + ten_min_ms * 2));
+        // Below threshold does not unload
+        assert!(!should_unload_for_idle(10, 0, t0, t0 + ten_min_ms - 1));
+        // At/above threshold with no active session unloads
+        assert!(should_unload_for_idle(10, 0, t0, t0 + ten_min_ms));
+    }
+
+    #[test]
+    fn active_session_guard_tracks_count_and_touches_activity() {
+        let before = ACTIVE_SESSIONS.load(std::sync::atomic::Ordering::SeqCst);
+        {
+            let _guard = enter_active_session();
+            assert_eq!(
+                ACTIVE_SESSIONS.load(std::sync::atomic::Ordering::SeqCst),
+                before + 1
+            );
+            assert!(LAST_USE_MS.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        }
+        assert_eq!(
+            ACTIVE_SESSIONS.load(std::sync::atomic::Ordering::SeqCst),
+            before
+        );
     }
 }

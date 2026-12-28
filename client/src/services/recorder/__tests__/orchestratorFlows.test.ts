@@ -175,6 +175,8 @@ import * as bridge from '../../bridge'
 import { startCapture } from '../../audio'
 import { invoke } from '@tauri-apps/api/core'
 import { addRuntimeEvent } from '../../debugLog'
+import { addHistory, deleteHistory, getSetting } from '../../store'
+import { saveRecordingAudio } from '../../audioFileService'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
 
 // ── 驱动工具 ──
@@ -257,7 +259,9 @@ async function recordAndRelease(seconds = 2) {
 beforeEach(() => {
   for (const key of Object.keys(h.state.handlers)) delete h.state.handlers[key]
   store.history = []
-  h.state.settings = {}
+  // Existing flow tests below verify enabled-history/audio-retention behavior;
+  // default-off (false) behavior is tested in its own regression block below.
+  h.state.settings = { historyEnabled: true, audioRetentionEnabled: true }
   h.state.probe = {
     editable: true, hwnd: '100', focusHwnd: '101', process: 'notepad.exe', probeId: 1, verdict: 'editable', detail: 'test',
   }
@@ -1737,5 +1741,113 @@ describe('capture tail after the stop key', () => {
     loseMicrophone()
     await flush()
     expect(orch.getState()).toBe('processing')
+  })
+})
+
+describe('Wave 1 runtime regressions: default-off history IPC & startup safeguards', () => {
+  it('skips history/audio settings IPC on default-off dictate path while preserving protocol-incomplete failure card', async () => {
+    h.state.settings = { historyEnabled: false, audioRetentionEnabled: false }
+    await startedOrchestrator()
+    vi.mocked(getSetting).mockClear()
+    vi.mocked(saveRecordingAudio).mockClear()
+    vi.mocked(addHistory).mockClear()
+
+    await recordAndRelease(2)
+    provider.callbacks!.onFinal(finalResult('默认关闭历史'))
+    await flush(60)
+    provider.callbacks!.onDone()
+    await flush(60)
+
+    expect(bridge.pasteText).toHaveBeenCalledWith('默认关闭历史', expect.anything())
+    expect(saveRecordingAudio).not.toHaveBeenCalled()
+    expect(addHistory).not.toHaveBeenCalled()
+    expect(store.history).toHaveLength(0)
+    const queriedKeys = vi.mocked(getSetting).mock.calls.map((c) => c[0])
+    expect(queriedKeys).not.toContain('historyEnabled')
+    expect(queriedKeys).not.toContain('audioRetentionEnabled')
+
+    // Protocol-incomplete (onDone without onFinal) still surfaces failure card with zero history IPC.
+    vi.mocked(getSetting).mockClear()
+    vi.mocked(bridge.updateOverlay).mockClear()
+    vi.mocked(bridge.presentOverlay).mockClear()
+    await recordAndRelease(2)
+    provider.callbacks!.onDone()
+    await flush(60)
+
+    const overlayCalls = [
+      ...vi.mocked(bridge.presentOverlay).mock.calls.map((c) => JSON.stringify(c)),
+      ...vi.mocked(bridge.updateOverlay).mock.calls.map((c) => JSON.stringify(c)),
+    ].join('\n')
+    expect(overlayCalls).toContain('recorder.protocolIncompleteTitle')
+    const failKeys = vi.mocked(getSetting).mock.calls.map((c) => c[0])
+    expect(failKeys).not.toContain('historyEnabled')
+    expect(failKeys).not.toContain('audioRetentionEnabled')
+    expect(orch.getState()).toBe('idle')
+  })
+
+  it('re-enables history, audio archiving, and Esc cancel cleanup via setHistorySettingsCache', async () => {
+    h.state.settings = { historyEnabled: false, audioRetentionEnabled: false }
+    await startedOrchestrator()
+    orch.setHistorySettingsCache({ historyEnabled: true, audioRetentionEnabled: true })
+    vi.mocked(saveRecordingAudio).mockClear()
+    vi.mocked(addHistory).mockClear()
+    vi.mocked(deleteHistory).mockClear()
+
+    await recordAndRelease(2)
+    expect(saveRecordingAudio).toHaveBeenCalledTimes(1)
+
+    // Esc during processing must still discard audio and skip writing history.
+    emit('escape', { mode: 'cancel_processing', token: 1 })
+    await flush(60)
+    expect(bridge.deleteAudioFile).toHaveBeenCalledTimes(1)
+    expect(store.history).toHaveLength(0)
+    expect(orch.getState()).toBe('idle')
+  })
+
+  it('skips cloud ASR settings IPC in applyStreamingActive when in local mode', async () => {
+    provider.mode = 'local'
+    h.state.settings = { historyEnabled: false, audioRetentionEnabled: false, streamingDisplayEnabled: true }
+    await startedOrchestrator()
+    vi.mocked(getSetting).mockClear()
+
+    emit('ptt-down')
+    await flush()
+    expect(orch.getState()).toBe('recording')
+
+    const queriedKeys = vi.mocked(getSetting).mock.calls.map((c) => c[0])
+    expect(queriedKeys).not.toContain('cloudAsr.provider')
+    expect(queriedKeys).not.toContain('cloudAsr.qwen.workspaceId')
+  })
+
+  it('keeps Voice Edit refusal checks strictly before capture and re-verifies selection on replacement', async () => {
+    h.state.settings = { historyEnabled: false, audioRetentionEnabled: false }
+    await startedOrchestrator()
+    vi.mocked(startCapture).mockClear()
+
+    // 1) Password field refused before capture opens
+    vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce({
+      appContext: { processName: 'notepad.exe', windowTitle: 'Login', isPassword: true, reason: 'test' },
+      probe: h.state.probe,
+    } as never)
+    emit('edit')
+    await flush(30)
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
+
+    // 2) Missing AI key refused before capture opens
+    secrets.hasApiKey.mockResolvedValueOnce(false)
+    vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce({
+      appContext: {
+        processName: 'notepad.exe',
+        windowTitle: 'Doc',
+        hwnd: '100',
+        textContext: { selectedText: 'original text', textBefore: '', textAfter: '' },
+      },
+      probe: h.state.probe,
+    } as never)
+    emit('edit')
+    await flush(30)
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
   })
 })

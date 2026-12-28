@@ -94,4 +94,26 @@ describe('LocalProvider 的就绪判定', () => {
     await provider.connect({})
     expect(provider.isReady()).toBe(true)
   })
+
+  it('connect() fires early preload without blocking readiness on a slow cold reload', async () => {
+    settings('sensevoice-small-gguf')
+    let resolvePreload!: (v: string) => void
+    const pendingPreload = new Promise<string>((resolve) => { resolvePreload = resolve })
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_downloaded_models') {
+        return Promise.resolve([{ id: 'sensevoice-small-gguf', complete: true }])
+      }
+      if (cmd === 'preload_local_model') return pendingPreload
+      return Promise.resolve('')
+    })
+
+    const provider = new LocalProvider()
+    // Must resolve before preload_local_model finishes so cold reload overlaps with mic capture.
+    await provider.connect({})
+    expect(provider.isReady()).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith('preload_local_model', expect.objectContaining({
+      modelId: 'sensevoice-small-gguf',
+    }))
+    resolvePreload('ok')
+  })
 })

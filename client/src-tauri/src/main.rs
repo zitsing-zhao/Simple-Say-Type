@@ -677,12 +677,11 @@ fn main() {
         });
     }
 
-    // 空闲超时卸载：默认让本地模型常驻，用户可在设置里选择 10 / 30 / 60 分钟。
-    // 守护线程始终只启动一个，0 表示仅监听动态配置、不执行卸载。
-    let idle_minutes = storage
-        .get("localAsr.unloadIdleMinutes", None)
-        .as_u64()
-        .unwrap_or(0);
+    // 空闲超时卸载：未设置时走默认值（defaults::LOCAL_ASR_UNLOAD_IDLE_MINUTES），
+    // 显式设 0（常驻）或已有偏好（10 / 30 / 60）原样保留。守护线程始终只启动一个。
+    let idle_minutes = models::gguf_asr::resolve_idle_unload_minutes(
+        &storage.get("localAsr.unloadIdleMinutes", None),
+    );
     models::gguf_asr::spawn_idle_unloader(idle_minutes);
 
     // 判据从进程内读用户名单，必须在第一次录音之前就位

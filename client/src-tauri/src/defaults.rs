@@ -62,6 +62,11 @@ pub const WEBDAV_INCLUDE_HISTORY: bool = false;
 pub const WEBDAV_INCLUDE_AUDIO: bool = false;
 pub const WEBDAV_KEEP_COUNT: u64 = 5;
 
+/// Default local ASR idle unload timeout (minutes) when the preference is unset.
+/// Explicit `0` (never unload) and saved user preferences always take precedence.
+/// Kept as a single constant (reconciled with `defaults.ts`) so it is easy to gate.
+pub const LOCAL_ASR_UNLOAD_IDLE_MINUTES: u64 = 10;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +122,10 @@ mod tests {
         assert_eq!(ts_default("webdav.includeHistory"), json!(WEBDAV_INCLUDE_HISTORY));
         assert_eq!(ts_default("webdav.includeAudio"), json!(WEBDAV_INCLUDE_AUDIO));
         assert_eq!(ts_default("webdav.keepCount"), json!(WEBDAV_KEEP_COUNT));
+        assert_eq!(
+            ts_default("localAsr.unloadIdleMinutes"),
+            json!(LOCAL_ASR_UNLOAD_IDLE_MINUTES)
+        );
         assert!(!SHORTCUT_PTT.contains("Shift"));
     }
 
@@ -147,5 +156,12 @@ mod tests {
         for key in ["shortcutEdit", "workMode", "localAsr.accelerator"] {
             assert_eq!(seed(key), ts_default(key), "{key}");
         }
+        // localAsr.unloadIdleMinutes must stay unseeded so unset databases follow
+        // LOCAL_ASR_UNLOAD_IDLE_MINUTES and remain easy to gate without touching user DBs.
+        assert!(
+            !crate::storage::DEFAULT_SETTINGS
+                .iter()
+                .any(|(k, _)| *k == "localAsr.unloadIdleMinutes")
+        );
     }
 }

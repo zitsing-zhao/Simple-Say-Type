@@ -105,12 +105,18 @@ export class HistoryWriter {
     historyMeta: HistoryMetadata
     aiSource?: HistoryRecord['aiSource']
     aiStatus?: HistoryRecord['aiStatus']
+    historyEnabled?: boolean
   }): Promise<FailureRecovery> {
     const { runId } = params
     let artifact: { recordId: string; audioFilePath?: string; pendingLate?: boolean } | null = null
     try {
-      const historyEnabled = await getSetting('historyEnabled', true)
-      if (!historyEnabled) return 'none'
+      const historyEnabled = params.historyEnabled !== undefined
+        ? params.historyEnabled
+        : await getSetting('historyEnabled', false)
+      if (!historyEnabled) {
+        this.audioArchive.clear(runId)
+        return 'none'
+      }
       artifact = await this.audioArchive.take(runId)
       if (!artifact) return 'none'
       if (this.isRunCanceled(runId)) {
@@ -195,14 +201,21 @@ export class HistoryWriter {
     mode: () => WorkMode
     isRunCurrent: () => boolean
     metadata: () => HistoryMetadata
+    historyEnabled?: boolean
   }): Promise<{ aborted: true } | { aborted: false; artifact: HistoryArtifact | null }> {
     const { runId, result, textToPaste, hasText } = params
     const audioDur = params.audioDurationSec
     const wallSec = params.wallTimeSec
     let historyArtifact: HistoryArtifact | null = null
     try {
-      const historyEnabled = await getSetting('historyEnabled', true)
+      const historyEnabled = params.historyEnabled !== undefined
+        ? params.historyEnabled
+        : await getSetting('historyEnabled', false)
       if (!params.isRunCurrent()) return { aborted: true }
+      if (!historyEnabled) {
+        this.audioArchive.clear(runId)
+        return { aborted: false, artifact: null }
+      }
       if (historyEnabled) {
         // 音频在 stopRecording 时就开始写盘了；这里只等它落定，不再写第二份。
         const archived = await this.audioArchive.take(runId)

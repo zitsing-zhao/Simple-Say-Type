@@ -396,6 +396,7 @@ export class RecorderOrchestrator {
       historyMeta: params.historyMeta,
       aiSource: params.aiSource,
       aiStatus: params.aiStatus,
+      historyEnabled: this.settings.historyEnabled,
     })
     if (showCard) this.overlayService.updateFailureRecovery(recovery, runId)
   }
@@ -801,23 +802,34 @@ export class RecorderOrchestrator {
     this.settings.streamingDisplay = next
   }
 
+  /** 仅更新历史记录与录音保留开关缓存，供数据设置页切换后立即生效，避免录音收尾重复查库 IPC。 */
+  setHistorySettingsCache(patch: { historyEnabled?: boolean; audioRetentionEnabled?: boolean }) {
+    if (patch.historyEnabled !== undefined) this.settings.historyEnabled = Boolean(patch.historyEnabled)
+    if (patch.audioRetentionEnabled !== undefined) this.settings.audioRetentionEnabled = Boolean(patch.audioRetentionEnabled)
+  }
+
   /** 录音开始时实时判定是否激活流式字幕气泡（读最新的开关/供应商/WorkspaceId，避免缓存过期）。
    *  云 API 的判据统一交给 isStreamingDisplayReady：doubao_v2 与 qwen_audio_stream 直接可用，
    *  qwen_realtime 还要配 WorkspaceId；qwen3-asr-flash 等非流式模型不激活。本地模式开了就激活。 */
   private async applyStreamingActive(): Promise<void> {
     try {
+      if (this.state !== 'recording') return
+      if (this.provider.mode === 'server') {
+        this.overlayService.setStreamingActive(false)
+        return
+      }
+      if (this.provider.mode === 'local') {
+        this.overlayService.setStreamingActive(this.settings.streamingDisplay)
+        return
+      }
       const [streamOn, provider, workspaceId] = await Promise.all([
         getSetting('streamingDisplayEnabled', false),
         getSetting('cloudAsr.provider', 'doubao_v2'),
         getSetting('cloudAsr.qwen.workspaceId', ''),
       ])
       if (this.state !== 'recording') return
-      // 本地模式的每个模型都能边说边出字（local_stream.rs 反复识别未定稿的那段），不看供应商
-      const active = Boolean(streamOn) && (
-        this.provider.mode === 'local'
-        || (this.provider.mode === 'cloud_api'
-          && isStreamingDisplayReady(String(provider || ''), String(workspaceId || '')))
-      )
+      const active = Boolean(streamOn)
+        && isStreamingDisplayReady(String(provider || ''), String(workspaceId || ''))
       this.overlayService.setStreamingActive(active)
     } catch {
       /* ignore — 气泡占位是锦上添花，读取失败不影响录音 */
@@ -825,6 +837,70 @@ export class RecorderOrchestrator {
   }
 
   async refreshRuntimeSettings() {
+    // 核心设置、语音动作、悬浮窗设置、热词与服务器语言彼此独立，一次并行拉齐，
+    // 避免启动或设置刷新时串行等待四轮 IPC。
+    // 客户端运行时信息（区域/内存/主机名等）是进程内静态元数据，已移出此热路径，
+    // 仅在启动时经 ensureClientRuntimeInfo() 采集一次，避免改任意设置都重新采集。
+    const [
+      coreSettings,
+      voiceActionsResult,
+      _overlayRefresh,
+      hotwordsResult,
+      languageResult,
+    ] = await Promise.all([
+      Promise.all([
+        // macOS：老版本存的 WebKit deviceId 顺手换成 CoreAudio UID（其他平台原样读出）
+        migrateSelectedMicToNative(),
+        getSetting('muteSystemAudioWhileRecording', false),
+        getSetting('protectClipboard', true),
+        getPromptPresets(),
+        getActivePresetId(),
+        getSetting('aiEnabled', false),
+        getSetting('aiMinDurationSec', 0),
+        getSetting('contextAwareWritingEnabled', false),
+        getSetting(CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY, CONTEXT_SELECTION_EDIT_PROMPT),
+        getActiveAppPromptRules(),
+        getUserStats(),
+        getSetting('streamingDisplayEnabled', false),
+        getSetting('injectHotwordsToPrompt', false),
+        getSetting('micNoiseSuppression', true),
+        getSetting('handsFreeHoldTipShown', false),
+        getSetting('tapToToggle', true),
+        getSetting<PolishStyle | null>(POLISH_STYLE_KEY, null),
+        getSetting<unknown>(VOCABULARY_KEY, null),
+        getSetting('historyEnabled', false),
+        getSetting('audioRetentionEnabled', false),
+      ]),
+      loadVoiceActionSettings().then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      ),
+      this.overlayService.refreshSettings(),
+      Promise.all([
+        getSetting(BUILTIN_SET_WORDS_KEY, {}),
+        getSetting(BUILTIN_SET_ACTIVE_KEY, {}),
+        getSetting(CUSTOM_THEMES_KEY, []),
+        getSetting(CUSTOM_THEME_ACTIVE_KEY, {}),
+        getSetting(BUILTIN_SET_EXTRA_WORDS_KEY, {}),
+      ]).then(([rawSetWords, rawSetActive, rawCustomThemes, rawCustomThemeActive, rawSetExtraWords]) => {
+        const setWords = normalizeBuiltinSetWords(rawSetWords, rawSetExtraWords)
+        const setActive = normalizeBuiltinSetActive(rawSetActive as Record<string, unknown>)
+        const themes = normalizeCustomThemes(rawCustomThemes)
+        const themeActive = normalizeCustomThemeActive(rawCustomThemeActive as Record<string, unknown>, themes)
+        return composeHotwords([], setWords, setActive, themes, themeActive)
+      }).then(
+        (value) => ({ ok: true as const, value }),
+        () => ({ ok: false as const, value: [] as string[] }),
+      ),
+      getSetting('server.language', 'auto').then((lang) => {
+        const l = lang as string
+        return l && l !== 'auto' ? l : ''
+      }).then(
+        (value) => ({ ok: true as const, value }),
+        () => ({ ok: false as const, value: '' }),
+      ),
+    ])
+
     const [
       micId,
       muteSystemAudio,
@@ -844,27 +920,9 @@ export class RecorderOrchestrator {
       tapToToggle,
       polishStyle,
       vocabulary,
-    ] = await Promise.all([
-      // macOS：老版本存的 WebKit deviceId 顺手换成 CoreAudio UID（其他平台原样读出）
-      migrateSelectedMicToNative(),
-      getSetting('muteSystemAudioWhileRecording', false),
-      getSetting('protectClipboard', true),
-      getPromptPresets(),
-      getActivePresetId(),
-      getSetting('aiEnabled', false),
-      getSetting('aiMinDurationSec', 0),
-      getSetting('contextAwareWritingEnabled', false),
-      getSetting(CONTEXT_SELECTION_EDIT_PROMPT_SETTING_KEY, CONTEXT_SELECTION_EDIT_PROMPT),
-      getActiveAppPromptRules(),
-      getUserStats(),
-      getSetting('streamingDisplayEnabled', false),
-      getSetting('injectHotwordsToPrompt', false),
-      getSetting('micNoiseSuppression', true),
-      getSetting('handsFreeHoldTipShown', false),
-      getSetting('tapToToggle', true),
-      getSetting<PolishStyle | null>(POLISH_STYLE_KEY, null),
-      getSetting<unknown>(VOCABULARY_KEY, null),
-    ])
+      historyEnabled,
+      audioRetentionEnabled,
+    ] = coreSettings
 
     this.settings = {
       ...this.settings,
@@ -884,45 +942,18 @@ export class RecorderOrchestrator {
       tapToToggle: Boolean(tapToToggle),
       polishStyle: polishStyle === 'raw' || polishStyle === 'light' || polishStyle === 'smart' ? polishStyle : null,
       vocabulary: parseVocabulary(vocabulary),
+      historyEnabled: Boolean(historyEnabled),
+      audioRetentionEnabled: Boolean(audioRetentionEnabled),
+      hotwords: hotwordsResult.value,
+      language: languageResult.value,
     }
     this.holdTipShown = Boolean(handsFreeHoldTipShown)
     this.userStats = userStats
-    try {
-      this.voiceActions = await loadVoiceActionSettings()
-    } catch (error) {
+    if (voiceActionsResult.ok) {
+      this.voiceActions = voiceActionsResult.value
+    } else {
       // 读不回就沿用上一份：两个功能默认关，读失败不该连带口述输入一起用不了
-      addRuntimeEvent('warn', 'recorder', 'Could not load translate/ask settings', { error: String(error) })
-    }
-    await this.overlayService.refreshSettings()
-
-    // 热词 / 服务器语言彼此独立，并行加载而非依次 await，减少本函数的总耗时
-    // （每次切换 AI 整理开关等都会触发这里）。
-    // 客户端运行时信息（区域/内存/主机名等）是进程内静态元数据，已移出此热路径，
-    // 仅在启动时经 ensureClientRuntimeInfo() 采集一次，避免改任意设置都重新采集。
-    const [hotwordsResult, languageResult] = await Promise.allSettled([
-      Promise.all([
-        getSetting(BUILTIN_SET_WORDS_KEY, {}),
-        getSetting(BUILTIN_SET_ACTIVE_KEY, {}),
-        getSetting(CUSTOM_THEMES_KEY, []),
-        getSetting(CUSTOM_THEME_ACTIVE_KEY, {}),
-        getSetting(BUILTIN_SET_EXTRA_WORDS_KEY, {}),
-      ]).then(([rawSetWords, rawSetActive, rawCustomThemes, rawCustomThemeActive, rawSetExtraWords]) => {
-        const setWords = normalizeBuiltinSetWords(rawSetWords, rawSetExtraWords)
-        const setActive = normalizeBuiltinSetActive(rawSetActive as Record<string, unknown>)
-        const themes = normalizeCustomThemes(rawCustomThemes)
-        const themeActive = normalizeCustomThemeActive(rawCustomThemeActive as Record<string, unknown>, themes)
-        return composeHotwords([], setWords, setActive, themes, themeActive)
-      }),
-      getSetting('server.language', 'auto').then((lang) => {
-        const l = lang as string
-        return l && l !== 'auto' ? l : ''
-      }),
-    ])
-
-    this.settings = {
-      ...this.settings,
-      hotwords: hotwordsResult.status === 'fulfilled' ? hotwordsResult.value : [],
-      language: languageResult.status === 'fulfilled' ? languageResult.value : '',
+      addRuntimeEvent('warn', 'recorder', 'Could not load translate/ask settings', { error: String(voiceActionsResult.error) })
     }
   }
 
@@ -1286,6 +1317,7 @@ export class RecorderOrchestrator {
             historyMeta,
             aiSource: result.aiSource,
             aiStatus: result.aiStatus,
+            historyEnabled: this.settings.historyEnabled,
           })
 
           if (!this.isRunCurrent(runId)) return
@@ -1457,7 +1489,15 @@ export class RecorderOrchestrator {
         // 错误在录音进行中到达时还没走过 stopRecording，音频尚未开始落盘 —— 在这里补上，
         // 否则「说到一半连接断了」这段语音谁都没保存。
         if (audioDur >= 0.5 && this.run.recordedChunks.length > 0) {
-          this.audioArchive.ensure(runId, this.run.recordedChunks.slice())
+          const shouldArchiveAudio = this.settings.historyEnabled && this.settings.audioRetentionEnabled
+          this.audioArchive.ensure(
+            runId,
+            shouldArchiveAudio ? this.run.recordedChunks.slice() : [],
+            {
+              historyEnabled: this.settings.historyEnabled,
+              audioRetentionEnabled: this.settings.audioRetentionEnabled,
+            },
+          )
         }
         void (async () => {
           if (audioDur >= 0.5) {
@@ -1628,6 +1668,7 @@ export class RecorderOrchestrator {
     app: ActiveAppContext | null,
     textContext: TextContext | null,
     captureFailed: boolean,
+    editAiReadyPromise?: Promise<boolean>,
   ): Promise<{ reason: string; message: string } | null> {
     if (app?.isPassword) return { reason: 'password_field', message: t('recorder.passwordField') }
     if (intent !== 'edit') return null
@@ -1637,8 +1678,11 @@ export class RecorderOrchestrator {
     }
     if (!textContext?.selectedText) return { reason: 'no_selection', message: t('recorder.editNoSelection') }
     if (textContext.selectionHasObjects) return { reason: 'selection_has_objects', message: t('recorder.editHasObjects') }
-    const provider = await getSetting<AiProviderId>('cloudAi.provider', 'groq')
-    const ready = await hasApiKey(provider).catch(() => false)
+    const ready = editAiReadyPromise
+      ? await editAiReadyPromise
+      : await getSetting<AiProviderId>('cloudAi.provider', 'groq')
+        .then((provider) => hasApiKey(provider))
+        .catch(() => false)
     if (!ready) return { reason: 'no_ai', message: t('recorder.editNeedsKey') }
     return null
   }
@@ -1814,6 +1858,13 @@ export class RecorderOrchestrator {
       : intent === 'edit' || (intent === 'dictate' && this.settings.contextAwareWriting)
     const contextAiOn = intent === 'ask' || intent === 'edit' ? true : this.settings.aiEnabled
     const includeTextContext = contextFeatureOn && contextAiOn
+    // Voice Edit 需要本机 AI 密钥：把只读的设置+密钥存在性检查与前景窗口/选区读取并行，
+    // 仍严格在开麦之前完成所有拒录判断。
+    const editAiReadyPromise = intent === 'edit'
+      ? getSetting<AiProviderId>('cloudAi.provider', 'groq')
+        .then((provider) => hasApiKey(provider))
+        .catch(() => false)
+      : undefined
     try {
       let recordingContext = await this.readRecordingContext(includeTextContext)
       const firstLook = recordingContext.appContext as unknown as ActiveAppContext | null
@@ -1857,7 +1908,13 @@ export class RecorderOrchestrator {
     }
     this.run.currentActiveAppContext = activeAppContext
 
-    const refusal = await this.startRefusal(intent, activeAppContext, textContext, recordingContextFailed)
+    const refusal = await this.startRefusal(
+      intent,
+      activeAppContext,
+      textContext,
+      recordingContextFailed,
+      editAiReadyPromise,
+    )
     if (refusal) {
       this.refuseStart(runId, refusal)
       return
@@ -2447,7 +2504,16 @@ export class RecorderOrchestrator {
     this.run.processingCancelable = true
 
     // 音频先落盘，不等识别结果。此后无论超时、断连、还是进程被杀，这段录音都还在磁盘上。
-    this.audioArchive.begin(runId, this.run.recordedChunks.slice())
+    // 默认关闭历史或音频保留时直接跳过切片与写盘，但保留本代占位以维持协议异常收尾判定。
+    const shouldArchiveAudio = this.settings.historyEnabled && this.settings.audioRetentionEnabled
+    this.audioArchive.begin(
+      runId,
+      shouldArchiveAudio ? this.run.recordedChunks.slice() : [],
+      {
+        historyEnabled: this.settings.historyEnabled,
+        audioRetentionEnabled: this.settings.audioRetentionEnabled,
+      },
+    )
 
     if (!stopAccepted) {
       // 请求根本没送出去（server 模式连接已断、或 provider 会话已失效）。以前这里照样
@@ -2572,6 +2638,7 @@ export class RecorderOrchestrator {
               failReason: t('recorder.processingTimeout'),
               failReasonCode: 'processing_timeout',
               historyMeta,
+              historyEnabled: this.settings.historyEnabled,
             })
           }
           this.finishRun(timedOutCtx.runId)
@@ -2963,6 +3030,7 @@ export class RecorderOrchestrator {
       isRunCurrent: () => this.isRunCurrent(runId),
       // 与原来一样在写入那一刻才取：promptResolution 为空时会回落到「当前」的那份。
       metadata: () => this.buildHistoryMetadata(promptResolution, appContext),
+      historyEnabled: this.settings.historyEnabled,
     })
     if (written.aborted) return
     historyArtifact = written.artifact
@@ -3099,6 +3167,7 @@ export class RecorderOrchestrator {
       mode: () => this.provider.mode,
       isRunCurrent: () => this.isRunCurrent(runId),
       metadata: () => this.buildHistoryMetadata(context.promptResolution, context.appContext),
+      historyEnabled: this.settings.historyEnabled,
     })
     if (written.aborted) return
     if (!this.isRunCurrent(runId)) {
