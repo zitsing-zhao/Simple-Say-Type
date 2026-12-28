@@ -37,6 +37,7 @@ import {
 } from '../store'
 import { setActivePresetKnown } from '../../stores/activePreset'
 import { addRuntimeEvent } from '../debugLog'
+import { StageProfile } from './StageProfile'
 import {
   BUILTIN_SET_ACTIVE_KEY,
   BUILTIN_SET_EXTRA_WORDS_KEY,
@@ -210,6 +211,7 @@ export class RecorderOrchestrator {
   private initialized = false
   private runSequence = 0
   private activeRunId = 0
+  private profile?: StageProfile
 
   private textInsertionInFlight = false
   /**
@@ -448,6 +450,8 @@ export class RecorderOrchestrator {
       this.timedOutProcessingContext = null
     }
     if (this.activeRunId === runId) {
+      this.profile?.finish()
+      this.profile = undefined
       this.activeRunId = 0
       this.run.processingCancelable = false
     }
@@ -636,7 +640,7 @@ export class RecorderOrchestrator {
       }
       if (this.state === 'idle') {
         addRuntimeEvent('info', 'ptt', 'event:down accepted -> startRecording', this.getPTTEventContext(payload))
-        void this.startRecording()
+        void this.startRecording('dictate', (payload as PTTEventPayload | undefined)?.timestamp)
         return
       }
       addRuntimeEvent('info', 'ptt', 'event:down ignored', {
@@ -663,6 +667,7 @@ export class RecorderOrchestrator {
       // PTT up arrived while startRecording is still initializing (state is still 'idle')
       if (this.startRecordingLock) {
         addRuntimeEvent('info', 'ptt', 'event:up deferred — startRecording in progress', this.getPTTEventContext(payload))
+        this.profile?.mark('stop')
         this.run.pendingStopWhileStarting = true
         return
       }
@@ -1220,12 +1225,14 @@ export class RecorderOrchestrator {
       onPartialASR: (text) => {
         // 仅在录音进行中把流式中间结果推给悬浮窗；下一次 listening 心跳会带上它一起渲染
         if (this.state !== 'recording') return
+        if (this.profile && text.trim()) this.profile.mark('firstCaption')
         this.overlayService.setStreamingText(text)
       },
 
       onASR: (result) => {
         if (this.state !== 'processing') return
         if (this.run.finalHandledInCurrentRun) return
+        this.profile?.mark('asrFinal')
         if (result.text && result.text.trim() !== '') return
 
         const runId = this.activeRunId
@@ -1291,6 +1298,7 @@ export class RecorderOrchestrator {
         if (this.state !== 'processing') {
           const lateContext = this.consumeTimedOutProcessingContext()
           if (!lateContext) return
+          this.profile?.final(result.llmMs)
 
           addRuntimeEvent('warn', 'recorder', 'Received a late final result for a timed-out session', {
             timedOutAt: lateContext.timedOutAt,
@@ -1331,6 +1339,7 @@ export class RecorderOrchestrator {
           addRuntimeEvent('warn', 'recorder', 'Ignored duplicate final result')
           return
         }
+        this.profile?.final(result.llmMs)
         this.run.finalHandledInCurrentRun = true
         // 服务器内置 AI 路线、AI 开着，却因为服务器不提供 AI 整理插了原文：插字后要提示一次
         this.serverAiUnavailableRunId = result.aiSource === 'server'
@@ -1517,6 +1526,7 @@ export class RecorderOrchestrator {
     }
 
     const outcome = await this.insertion.insert(text, {
+      profile: this.profile,
       runId,
       probeResult: options.probeResult ?? null,
       finalReceivedAt: this.run.finalReceivedAt,
@@ -1704,9 +1714,9 @@ export class RecorderOrchestrator {
    * （调用方是 `void this.startRecording()`），锁永远不释放，之后每次按热键都被当成
    * 「正在启动」忽略 —— 热键全部失灵直到重启，悬浮窗停在「等待中」，日志里一个字都没有。
    */
-  private async startRecording(intent: VoiceIntent = 'dictate') {
+  private async startRecording(intent: VoiceIntent = 'dictate', keyTimestamp?: number) {
     try {
-      await this.startRecordingInner(intent)
+      await this.startRecordingInner(intent, keyTimestamp)
     } catch (error) {
       const runId = this.activeRunId
       addRuntimeEvent('error', 'recorder', 'Failed to start recording', {
@@ -1726,7 +1736,7 @@ export class RecorderOrchestrator {
     }
   }
 
-  private async startRecordingInner(intent: VoiceIntent) {
+  private async startRecordingInner(intent: VoiceIntent, keyTimestamp?: number) {
     if (
       this.state !== 'idle'
       || this.startRecordingLock
@@ -1762,6 +1772,7 @@ export class RecorderOrchestrator {
 
     const runId = ++this.runSequence
     this.activeRunId = runId
+    this.profile = StageProfile.begin(keyTimestamp)
     this.run.intent = intent
     this.activeFallbackToken = 0
     this.startRecordingLock = true
@@ -2065,6 +2076,7 @@ export class RecorderOrchestrator {
         undefined,
         (pcmFrame) => {
           if (!this.isRunCurrent(runId)) return
+          if (pcmFrame.length > 0 && !this.run.audioSentSamples) this.profile?.mark('firstPcm')
           this.run.audioSentSamples += pcmFrame.length
           this.trailingQuiet.push(pcmFrame)
           // 先开始计时再推波形：pushListeningBars 发的是 listening 状态，抢在前面会跳过提示音
@@ -2173,6 +2185,7 @@ export class RecorderOrchestrator {
       }
 
       // Both WebSocket and mic are ready — send start command
+      this.profile?.mark('providerStart')
       const started = this.provider.start(startOpts)
       if (!started) {
         throw new Error('sendStart failed')
@@ -2316,6 +2329,7 @@ export class RecorderOrchestrator {
     }
 
     const runId = this.activeRunId
+    this.profile?.mark('stop')
     this.micLevel.clearAutoCancelTimer()
 
     // Wait for capture setup to complete (getUserMedia + AudioWorklet can take time)
@@ -2410,6 +2424,7 @@ export class RecorderOrchestrator {
     // 必须挂在一条真的进 sayit.log 的日志上，否则等于没记。
     const audioStats = this.micLevel.summary()
 
+    this.profile?.mark('providerStop')
     const stopAccepted = this.provider.stop({
       pttHoldMs,
       disableAi: serverShouldPolish(aiPolicy) ? undefined : true,
@@ -2600,6 +2615,7 @@ export class RecorderOrchestrator {
         this.handsFreeMode = false
         this.run.pendingStopWhileStarting = true
         addRuntimeEvent('info', 'ptt', 'toggle -> stop deferred — startRecording in progress', { isHandsFree, intent })
+        this.profile?.mark('stop')
         return 'stopped'
       }
       return
@@ -2708,6 +2724,7 @@ export class RecorderOrchestrator {
     if (this.startRecordingLock) {
       this.handsFreeMode = false
       addRuntimeEvent('info', 'ptt', 'hands_free hold release deferred — startRecording in progress', { heldMs })
+      this.profile?.mark('stop')
       this.run.pendingStopWhileStarting = true
       return
     }

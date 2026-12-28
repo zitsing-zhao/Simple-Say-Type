@@ -334,6 +334,89 @@ describe('RecorderOrchestrator 计时等第一帧再开始', () => {
   })
 })
 
+describe('Recorder stage profile', () => {
+  const info = vi.fn()
+  beforeEach(() => {
+    info.mockClear()
+    vi.spyOn(console, 'info').mockImplementation(info)
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('is off by default', async () => {
+    await startedOrchestrator()
+    await recordAndRelease()
+    provider.callbacks!.onFinal(finalResult('sample'))
+    await flush(60)
+    expect(bridge.pasteText).toHaveBeenCalledOnce()
+    expect(info).not.toHaveBeenCalled()
+  })
+
+  it('emits only timings, taking the first nonempty frame and caption', async () => {
+    vi.stubGlobal('__SST_PROFILE__', true)
+    vi.useFakeTimers()
+    h.state.pasteResult = { ok: true, strategy: 'wm_paste', detail: 'private verify=changed attempts=1' }
+    await startedOrchestrator()
+    emit('ptt-down', { timestamp: Date.now() - 7, keycode: 123 })
+    await flush(60)
+    h.state.pcm?.(new Int16Array())
+    provider.callbacks!.onPartialASR('  ')
+    await vi.advanceTimersByTimeAsync(10)
+    feedAudio(1)
+    await vi.advanceTimersByTimeAsync(20)
+    provider.callbacks!.onPartialASR('private')
+    await vi.advanceTimersByTimeAsync(40)
+    feedAudio(1)
+    provider.callbacks!.onPartialASR('another')
+    emit('ptt-up')
+    await flush(60)
+    await vi.advanceTimersByTimeAsync(50)
+    provider.callbacks!.onASR({ text: 'private', asrMs: 42, durationSec: 2 })
+    await vi.advanceTimersByTimeAsync(60)
+    provider.callbacks!.onFinal(finalResult('private', { llmMs: 55 }))
+    await flush(100)
+    expect(info).toHaveBeenCalledExactlyOnceWith('[sst-profile-ms]', expect.any(String))
+    expect(JSON.parse(info.mock.calls[0][1])).toEqual({
+      keyToStart: 7, providerStart: 0, firstPcm: 10, firstCaption: 30, stop: 70, providerStop: 70,
+      asrFinal: 120, providerFinal: 180, polish: 55,
+      insertDispatched: 180, insertReturned: 180, insertVerified: 180,
+    })
+  })
+
+  it('keeps Esc and the next unverified insertion separate', async () => {
+    vi.stubGlobal('__SST_PROFILE__', true)
+    await startedOrchestrator()
+    emit('ptt-down')
+    await flush()
+    emit('escape', { mode: 'cancel_recording', token: 1 })
+    await flush()
+    expect(JSON.parse(info.mock.calls[0][1])).toEqual({ providerStart: expect.any(Number) })
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+    await recordAndRelease()
+    provider.callbacks!.onFinal(finalResult('sample'))
+    await flush(60)
+    expect(info).toHaveBeenCalledTimes(2)
+    const trace = JSON.parse(info.mock.calls[1][1])
+    expect(trace.insertReturned).toBeGreaterThanOrEqual(trace.insertDispatched)
+    expect(trace).not.toHaveProperty('insertVerified')
+    expect(trace).not.toHaveProperty('polish')
+  })
+
+  it('records no dispatch when the target is read-only', async () => {
+    vi.stubGlobal('__SST_PROFILE__', true)
+    h.state.probe = { ...h.state.probe, editable: false, gate: 'uia_read_only' }
+    await startedOrchestrator()
+    await recordAndRelease()
+    provider.callbacks!.onFinal(finalResult('sample'))
+    await flush(60)
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+    expect(overlayStates()).toContain('fallback')
+    expect(JSON.parse(info.mock.calls[0][1])).not.toHaveProperty('insertDispatched')
+  })
+})
+
 describe('RecorderOrchestrator 主路径', () => {
   it('正常一次：按住说话 → 识别 → 插字 → 存历史 → 回到空闲', async () => {
     await startedOrchestrator()

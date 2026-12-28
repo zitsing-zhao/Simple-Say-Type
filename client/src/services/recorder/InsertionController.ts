@@ -2,6 +2,7 @@ import { IS_MAC } from '@/lib/platform'
 import { addRuntimeEvent } from '../debugLog'
 import { isUnconfirmedPaste } from './helpers'
 import type { PasteService, ProbeResult } from './PasteService'
+import type { StageProfile } from './StageProfile'
 
 /** 插字的结果。stale = 这一代中途失效了，调用方什么都不用做。 */
 export type InsertionOutcome =
@@ -16,6 +17,7 @@ const STALE: InsertionOutcome = { kind: 'stale' }
 const REPROBE_GATES = new Set(['no_signal', 'uia_non_text_control'])
 
 export interface InsertionOptions {
+  profile?: StageProfile
   runId: number
   /** 录音开始时拍的目标窗口快照；没有才现查（现查拿到的可能已经是别的窗口）。 */
   probeResult: ProbeResult | null
@@ -144,10 +146,18 @@ export class InsertionController {
     if (!opts.isCurrent()) return STALE
 
     // Target was editable → paste (pass the captured probe so Rust uses the original hwnd)
+    opts.profile?.mark('insertDispatched')
     const pasteStartedAt = Date.now()
     const result = await this.paste.pasteText(text, probe, opts.protectClipboard)
     if (!opts.isCurrent()) return STALE
     const pasteExecMs = Date.now() - pasteStartedAt
+    if (opts.profile) {
+      opts.profile.mark('insertReturned')
+      // Rust reports a changed fingerprint or length only when it can observe the target.
+      if (result.ok && !result.uncertain && /(?:^| )verify=changed(?: |$)/.test(result.detail ?? '')) {
+        opts.profile.mark('insertVerified')
+      }
+    }
 
     // Rust 侧拿不准有没有插进去：目标以管理员运行、SayIt 没有，按键多半被 Windows 静默丢了
     // （pitfalls 28）；或者粘贴前后读到的输入框文字一点没变（reason=no_visible_change）。
