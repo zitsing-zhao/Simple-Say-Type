@@ -60,6 +60,21 @@ export class HistoryWriter {
     }
   }
 
+  /** True once history has been turned off for this run, including while a write is waiting. */
+  private historyWatch(runId: number): () => boolean {
+    const since = this.audioArchive.historyOffCount
+    return () => this.audioArchive.historyOffCount !== since || this.audioArchive.isHistoryRevoked(runId)
+  }
+
+  /** Take back the record this run has just written, with its audio. */
+  private async rollBack(artifact: HistoryArtifact) {
+    // Turning history off has already deleted the file.
+    artifact.audioFilePath = undefined
+    await this.discard(artifact)
+    this.audioArchive.settle(artifact.runId)
+    this.clearPendingFor(artifact.runId)
+  }
+
   /** 标记这一代是被用户主动取消的（只有 Esc / 取消录音走这里）。 */
   markRunCanceled(runId: number) {
     if (runId === 0) return
@@ -109,6 +124,7 @@ export class HistoryWriter {
   }): Promise<FailureRecovery> {
     const { runId } = params
     let artifact: { recordId: string; audioFilePath?: string; pendingLate?: boolean } | null = null
+    const historyRevoked = this.historyWatch(runId)
     try {
       const historyEnabled = params.historyEnabled !== undefined
         ? params.historyEnabled
@@ -122,6 +138,10 @@ export class HistoryWriter {
       if (!artifact) return 'none'
       if (this.isRunCanceled(runId)) {
         await this.discard(artifact)
+        return 'none'
+      }
+      if (historyRevoked()) {
+        this.audioArchive.settle(runId)
         return 'none'
       }
       this.pending = { runId, ...artifact }
@@ -145,7 +165,17 @@ export class HistoryWriter {
         aiStatus: params.aiStatus,
         audioFilePath: artifact.audioFilePath,
       })
+      if (historyRevoked()) {
+        await this.rollBack({ runId, ...artifact })
+        return 'none'
+      }
+      // Read before settling: an audio-only switch-off means there is nothing left to recover.
+      const audioRevoked = this.audioArchive.isRevoked(runId)
       await this.commitAudio(runId, artifact)
+      if (historyRevoked()) {
+        await this.rollBack({ runId, ...artifact })
+        return 'none'
+      }
       // 写入后再验一次：取消可能发生在 addHistory 期间。
       if (this.isRunCanceled(runId)) {
         await this.discard(artifact)
@@ -164,6 +194,7 @@ export class HistoryWriter {
       // 三分而不是两分：落盘还在继续时（pendingLate）返回 'unknown'，界面什么都不说。
       // 说成 'none'（"这次没有留下录音"）是**错的** —— 那条路稍后大概率会成功并把
       // 路径补进历史，而用户已经被告知录音没了。
+      if (audioRevoked) return 'none'
       if (artifact.audioFilePath) return 'history'
       return artifact.pendingLate ? 'unknown' : 'none'
     } catch (error) {
@@ -219,6 +250,8 @@ export class HistoryWriter {
     const audioDur = params.audioDurationSec
     const wallSec = params.wallTimeSec
     let historyArtifact: HistoryArtifact | null = null
+    const historyRevoked = this.historyWatch(runId)
+    const revokedResult = { aborted: false as const, artifact: null }
     try {
       const historyEnabled = params.historyEnabled !== undefined
         ? params.historyEnabled
@@ -240,10 +273,18 @@ export class HistoryWriter {
           await this.discard(historyArtifact)
           return { aborted: true }
         }
+        if (historyRevoked()) {
+          this.audioArchive.settle(runId)
+          return revokedResult
+        }
         const providerMeta = await this.buildProviderMetadata(params.mode(), result)
         if (this.isRunCanceled(runId)) {
           await this.discard(historyArtifact)
           return { aborted: true }
+        }
+        if (historyRevoked()) {
+          this.audioArchive.settle(runId)
+          return revokedResult
         }
 
         this.pending = historyArtifact
@@ -276,7 +317,15 @@ export class HistoryWriter {
           ...params.metadata(),
           ...providerMeta,
         })
+        if (historyRevoked()) {
+          await this.rollBack(historyArtifact)
+          return this.isRunCanceled(runId) ? { aborted: true } : revokedResult
+        }
         await this.commitAudio(runId, historyArtifact)
+        if (historyRevoked()) {
+          await this.rollBack(historyArtifact)
+          return this.isRunCanceled(runId) ? { aborted: true } : revokedResult
+        }
         if (this.isRunCanceled(runId)) {
           await this.discard(historyArtifact)
           return { aborted: true }

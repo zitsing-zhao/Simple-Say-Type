@@ -437,6 +437,8 @@
   "settings.contextAware.savingPrompt": "Saving…",
   "settings.history.title": "History",
   "settings.history.desc": "Keeps transcripts and recordings for the History page",
+  "settings.history.offNotSaved": "Couldn't save. Nothing is kept until the app restarts, but it may be on again after that.",
+  "settings.history.onNotSaved": "Couldn't save the setting, so it stays off.",
   "settings.audio.title": "Keep recordings",
   "settings.audio.desc": "How long recordings are kept",
   "settings.audio.off": "Don't keep",

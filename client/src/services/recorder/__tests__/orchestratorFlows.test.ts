@@ -1919,6 +1919,87 @@ describe('Wave 1 runtime regressions: default-off history IPC & startup safeguar
     expect(store.history).toHaveLength(0)
   })
 
+  it.each(['take', 'metadata', 'write'] as const)(
+    'leaves no record or WAV when history goes off while waiting on %s',
+    async (stage) => {
+      let finishSave!: (path: string) => void
+      if (stage === 'take') {
+        vi.mocked(saveRecordingAudio).mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve }))
+      }
+      const off = () => {
+        orch.setHistorySettingsCache({ historyEnabled: false })
+        // Turning it straight back on must not bring this run back.
+        orch.setHistorySettingsCache({ historyEnabled: true })
+      }
+      await startedOrchestrator()
+      store.history.push({ id: 'old', audioFilePath: 'C:/audio/old.wav' })
+      if (stage === 'write') {
+        vi.mocked(addHistory).mockImplementationOnce(async (record) => {
+          store.history.push(record as unknown as Record<string, unknown>)
+          off()
+        })
+      }
+      if (stage === 'metadata') {
+        const writer = (orch as unknown as { history: { buildProviderMetadata: () => Promise<object> } }).history
+        vi.spyOn(writer, 'buildProviderMetadata').mockImplementationOnce(async () => {
+          off()
+          return {}
+        })
+      }
+      await recordAndRelease(2)
+      provider.callbacks!.onFinal(finalResult('paste me'))
+      await flush(20)
+      if (stage === 'take') {
+        off()
+        finishSave('C:/audio/slow.wav')
+      }
+      await flush(60)
+
+      expect(store.history).toEqual([{ id: 'old', audioFilePath: 'C:/audio/old.wav' }])
+      expect(bridge.deleteAudioFile).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(bridge.deleteAudioFile).mock.calls[0][0]).not.toContain('old')
+      expect(vi.mocked(bridge.pasteText).mock.calls[0][0]).toBe('paste me')
+    },
+  )
+
+  it.each([
+    ['historyEnabled', 0],
+    ['audioRetentionEnabled', 1],
+  ] as const)('recovers nothing when %s goes off while a failed run is being saved', async (key, rows) => {
+    await startedOrchestrator()
+    vi.mocked(addHistory).mockImplementationOnce(async (record) => {
+      store.history.push(record as unknown as Record<string, unknown>)
+      orch.setHistorySettingsCache({ [key]: false })
+    })
+    await recordAndRelease(2)
+    provider.callbacks!.onDone()
+    await flush(60)
+
+    expect(store.history).toHaveLength(rows)
+    if (rows) expect(store.history[0].audioFilePath).toBeFalsy()
+    expect(bridge.deleteAudioFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('stores off when off is clicked while on is still saving', async () => {
+    h.state.settings = { historyEnabled: true, audioRetentionEnabled: false }
+    await startedOrchestrator()
+    let stored = false
+    let finishDays!: () => void
+    const on = orch.changeHistorySwitch('audioRetentionEnabled', true, async () => {
+      await new Promise<void>((resolve) => { finishDays = resolve })
+      stored = true
+    })
+    const off = orch.changeHistorySwitch('audioRetentionEnabled', false, async () => { stored = false })
+    await flush()
+    finishDays()
+    await Promise.all([on, off])
+
+    expect(stored).toBe(false)
+    vi.mocked(saveRecordingAudio).mockClear()
+    await recordAndRelease(2)
+    expect(saveRecordingAudio).not.toHaveBeenCalled()
+  })
+
   it('skips cloud ASR settings IPC in applyStreamingActive when in local mode', async () => {
     provider.mode = 'local'
     h.state.settings = { historyEnabled: false, audioRetentionEnabled: false, streamingDisplayEnabled: true }

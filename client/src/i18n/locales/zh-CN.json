@@ -437,6 +437,8 @@
   "settings.contextAware.savingPrompt": "保存中…",
   "settings.history.title": "历史记录",
   "settings.history.desc": "保存转写文字和录音，可在历史页回看",
+  "settings.history.offNotSaved": "保存失败。本次运行期间不会保存，重启应用后可能又变回开启。",
+  "settings.history.onNotSaved": "设置保存失败，仍保持关闭。",
   "settings.audio.title": "音频保留",
   "settings.audio.desc": "录音文件保存多久",
   "settings.audio.off": "不保留",

@@ -1,7 +1,7 @@
 // 设置 →「数据与备份」：存什么、存多久，以及备份与迁移。
 // 原来都在常规页的最下面，各占一张卡片；这些设置一般只设一次，和每天要用的麦克风、快捷键混在一起反而难找。
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { History, HardDriveDownload } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -41,6 +41,8 @@ export default function DataBackupPage() {
   // 读回之前控件先隐藏、不带过渡（pitfalls 11 的 ready / animate 两个标志）
   const [ready, setReady] = useState(false)
   const [animate, setAnimate] = useState(false)
+  const [saveError, setSaveError] = useState<TranslationKey | null>(null)
+  const switchChange = useRef(0)
 
   useEffect(() => {
     let cancelled = false
@@ -65,14 +67,35 @@ export default function DataBackupPage() {
     return () => { cancelled = true }
   }, [])
 
+  /** After a failed save, show what is really stored. A newer click owns the screen instead. */
+  const saveSwitch = async (
+    key: 'historyEnabled' | 'audioRetentionEnabled',
+    next: boolean,
+    persist: () => Promise<unknown>,
+  ) => {
+    const change = ++switchChange.current
+    setSaveError(null)
+    try {
+      await changeHistorySwitch(key, next, persist)
+    } catch {
+      if (change !== switchChange.current) return
+      const [history, retention, days] = await Promise.all([
+        getSetting('historyEnabled', false).catch(() => false),
+        getSetting('audioRetentionEnabled', false).catch(() => false),
+        getSetting('audioRetentionDays', -1).catch(() => -1),
+      ])
+      if (change !== switchChange.current) return
+      setHistoryEnabled(Boolean(history))
+      setAudioRetentionEnabled(Boolean(retention))
+      setAudioRetentionDays(Number(days))
+      setSaveError(next ? 'settings.history.onNotSaved' : 'settings.history.offNotSaved')
+    }
+  }
+
   const toggleHistory = async () => {
     const next = !historyEnabled
     setHistoryEnabled(next)
-    try {
-      await changeHistorySwitch('historyEnabled', next, () => setSetting('historyEnabled', next))
-    } catch {
-      if (next) setHistoryEnabled(false)
-    }
+    await saveSwitch('historyEnabled', next, () => setSetting('historyEnabled', next))
   }
 
   // 「不保留」和保留天数原来是一个开关加一排分段按钮，合成一个下拉：
@@ -82,15 +105,11 @@ export default function DataBackupPage() {
     const days = Number(choice)
     setAudioRetentionEnabled(next)
     if (next) setAudioRetentionDays(days)
-    try {
-      await changeHistorySwitch('audioRetentionEnabled', next, async () => {
-        // 天数先存：它失败时开关不会被存成开
-        if (next) await setSetting('audioRetentionDays', days)
-        await setSetting('audioRetentionEnabled', next)
-      })
-    } catch {
-      if (next) setAudioRetentionEnabled(false)
-    }
+    await saveSwitch('audioRetentionEnabled', next, async () => {
+      // 天数先存：它失败时开关不会被存成开
+      if (next) await setSetting('audioRetentionDays', days)
+      await setSetting('audioRetentionEnabled', next)
+    })
   }
 
   const handleLogChange = async (value: string) => {
@@ -130,6 +149,9 @@ export default function DataBackupPage() {
               />
             )}
           />
+        )}
+        {saveError && (
+          <p role="alert" className="px-4 py-2 text-sm text-destructive-strong">{t(saveError)}</p>
         )}
         <ClearDataRow />
         <SettingsRow

@@ -29,6 +29,8 @@ interface AudioArchive {
   discarded: boolean
   /** A history switch was turned off before this run's record was saved: no file, no link. */
   revoked: boolean
+  /** History itself was turned off: this run must not leave a record, even if turned on again. */
+  historyRevoked: boolean
   /** The WAV is being (or has been) deleted; never delete it twice. */
   dropped: boolean
   /** Set when the path is added to the record after a slow save. */
@@ -51,6 +53,9 @@ export class AudioArchiveService {
    * @param onLateAttached 落盘超时、之后又成功补进历史时调用（用来把失败卡上的
    *   「尚未确定」升级成明确去处）。
    */
+  /** Counts history switch-offs, so a writer can tell that one happened while it was waiting. */
+  historyOffCount = 0
+
   constructor(private readonly onLateAttached: (runId: number) => void) {}
 
   has(runId: number): boolean {
@@ -99,7 +104,7 @@ export class AudioArchiveService {
           return null
         }
       })()
-    const archive = { runId, recordId, promise, discarded: false, revoked: false, dropped: false }
+    const archive = { runId, recordId, promise, discarded: false, revoked: false, historyRevoked: false, dropped: false }
     this.archives.set(runId, archive)
     this.unsaved.set(runId, archive)
     if (this.unsaved.size > 8) {
@@ -195,15 +200,21 @@ export class AudioArchiveService {
   }
 
   /** A history switch was turned off: delete the audio of every run not yet saved. Saved records stay. */
-  revoke() {
+  revoke(history = false) {
+    if (history) this.historyOffCount += 1
     for (const archive of this.unsaved.values()) {
       archive.revoked = true
+      if (history) archive.historyRevoked = true
       this.drop(archive)
     }
   }
 
   isRevoked(runId: number): boolean {
     return this.unsaved.get(runId)?.revoked === true
+  }
+
+  isHistoryRevoked(runId: number): boolean {
+    return this.unsaved.get(runId)?.historyRevoked === true
   }
 
   /** The run's record is saved. From now on it is past data, which the switches leave alone. */

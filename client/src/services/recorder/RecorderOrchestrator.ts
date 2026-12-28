@@ -217,6 +217,11 @@ export class RecorderOrchestrator {
   /** Switches the user turned off. A settings read cannot turn them back on; only the user can. */
   private historyHeldOff = { historyEnabled: false, audioRetentionEnabled: false }
   private historySwitchSequence = { historyEnabled: 0, audioRetentionEnabled: 0 }
+  /** Saves run one after another, so the last click is also what ends up stored. */
+  private historySwitchSaves: Record<'historyEnabled' | 'audioRetentionEnabled', Promise<unknown>> = {
+    historyEnabled: Promise.resolve(),
+    audioRetentionEnabled: Promise.resolve(),
+  }
 
   private textInsertionInFlight = false
   /**
@@ -815,7 +820,7 @@ export class RecorderOrchestrator {
       if (value === undefined) continue
       this.settings[key] = value
       this.historyHeldOff[key] = !value
-      if (!value) this.audioArchive.revoke()
+      if (!value) this.audioArchive.revoke(key === 'historyEnabled')
     }
   }
 
@@ -827,7 +832,9 @@ export class RecorderOrchestrator {
   ): Promise<void> {
     const sequence = ++this.historySwitchSequence[key]
     if (!enabled) this.setHistorySettingsCache({ [key]: false })
-    await persist()
+    const save = this.historySwitchSaves[key].catch(() => { }).then(persist)
+    this.historySwitchSaves[key] = save
+    await save
     if (enabled && sequence === this.historySwitchSequence[key]) this.setHistorySettingsCache({ [key]: true })
   }
 
