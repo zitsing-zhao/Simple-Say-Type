@@ -1,0 +1,16 @@
+[package]
+name = "tinyasr-runner"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Benchmark only. prepare.py copies this folder next to the downloaded engine; it is not part of the app"
+
+[workspace]
+
+[dependencies]
+tinyasr = { path = "../engine" } # GPL-3.0-or-later, downloaded at a pinned commit by prepare.py
+
+[profile.release]
+lto = true
+codegen-units = 1
