@@ -149,6 +149,25 @@ describe('opt-in quota fallback', () => {
     expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain('"private"')
   })
 
+  it('lets a slow voice edit finish within its usual limit', async () => {
+    vi.useFakeTimers()
+    mocks.invoke.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({ text: 'Short.', elapsed_ms: 3000 }), 3000)))
+    const result = polishWithClientAi({
+      asrText: 'shorten', policy: livePolicy(), logSource: 'local',
+      outcomeContext: { operationId: crypto.randomUUID(), trigger: 'live' },
+      startOptions: { runId: 1, systemPrompt: VOICE_EDIT_PROMPT,
+        textContext: { source: 'uia', selectedText: 'Original.', textBefore: '', textAfter: '', selectionTruncated: false } },
+    })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(await result).toMatchObject({ llmText: 'Short.', contextApplied: true, aiProvider: 'groq' })
+  })
+
+  it('reports an OpenRouter account without credit and keeps the local text', async () => {
+    mocks.invoke.mockRejectedValueOnce(failure(503)).mockRejectedValueOnce(failure(402))
+    expect((await runPolish('tory', smart))?.llmText).toBe('Tauri')
+    expect(JSON.stringify(mocks.log.mock.calls)).toContain('"credit"')
+  })
+
   it('rechecks cancellation after credential lookup', async () => {
     let current = true
     mocks.invoke.mockRejectedValueOnce(failure(503))

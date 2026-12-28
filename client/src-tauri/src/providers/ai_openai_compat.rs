@@ -1654,7 +1654,9 @@ mod tests {
         let body = build_polish_body(&cfg.model, "system", "private", 7);
         let until = chrono::Utc::now().timestamp_millis() as u64 + 2000;
         let err = quota::dispatch(&cfg, &body, until, Instant::now()).await.unwrap_err();
-        assert!(server.join().unwrap().contains("private"));
+        let sent = server.join().unwrap();
+        assert!(sent.contains("private"));
+        assert!(sent.to_ascii_lowercase().contains("user-agent: "));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&err).unwrap(), serde_json::json!({
             "status": 429, "limits": {"retry-after":"3", "x-ratelimit-reset-tokens":"1m2s"}
         }));

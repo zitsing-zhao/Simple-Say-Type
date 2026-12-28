@@ -15,7 +15,7 @@ import { getSetting } from '../store'
  */
 export const QUOTA_ENABLED = 'cloudAi.quotaFallbackEnabled'
 export const QUOTA_CAP = 'cloudAi.backupMonthlyCapCents'
-/** Recorder window event. Display a key/access warning for event.detail.provider. */
+/** Recorder window event. event.detail: provider, and reason 'key' or 'credit' (account out of credit). */
 export const QUOTA_WARNING = 'simple-say-type:quota-credential-warning'
 const primary = AI_PROVIDER_LIST.find(p => p.id === 'groq')!
 const backup = AI_PROVIDER_LIST.find(p => p.id === 'openrouter')!
@@ -50,10 +50,11 @@ function recordStatus(provider: string, error: unknown) {
     status = parsed.status
     limits = parsed.limits ?? {}
   } catch { /* transport and local failures never trigger another send */ }
-  if (status === 401 || status === 403 || error === 'credential') {
-    addRuntimeEvent('warn', 'ai', 'Check the saved API key and provider access', { provider })
+  if (status === 401 || status === 402 || status === 403 || error === 'credential') {
+    const reason = status === 402 ? 'credit' : 'key'
+    addRuntimeEvent('warn', 'ai', 'Check the saved API key and provider access', { provider, reason })
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent(QUOTA_WARNING, { detail: { provider } }))
+      window.dispatchEvent(new CustomEvent(QUOTA_WARNING, { detail: { provider, reason } }))
     }
   }
   const transient = [429, 500, 502, 503, 504].includes(status)

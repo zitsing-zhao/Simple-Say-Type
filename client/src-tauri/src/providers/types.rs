@@ -93,6 +93,41 @@ pub struct CloudPolishResult {
     pub quota_status: Option<String>,
 }
 
+#[cfg(test)]
+mod quota_wire_tests {
+    use super::*;
+
+    /// Exactly what quotaFallback.ts sends for a voice edit.
+    #[test]
+    fn quota_request_and_result_match_the_web_side() {
+        let request: CloudPolishRequest = serde_json::from_value(serde_json::json!({
+            "text": "shorten",
+            "system_prompt": "edit",
+            "text_context": { "selectedText": "Original." },
+            "ai_config": { "provider": "groq", "model": "qwen/qwen3.8-27b", "api_key": "", "api_url": "https://api.groq.com/openai/v1" },
+            "quota_deadline_ms": 1_800_000_000_000u64,
+            "backup_cap_cents": 100
+        })).unwrap();
+        assert_eq!(request.text_context.unwrap().selected_text, "Original.");
+        assert_eq!(request.quota_deadline_ms, Some(1_800_000_000_000));
+        assert_eq!(request.backup_cap_cents, Some(100));
+
+        let mut result = CloudPolishResult {
+            result: AiResult { text: "Short.".into(), elapsed_ms: 5 },
+            quota_status: Some("{}".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({ "text": "Short.", "elapsed_ms": 5, "quota_status": "{}" })
+        );
+        result.quota_status = None;
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({ "text": "Short.", "elapsed_ms": 5 })
+        );
+    }
+}
+
 /// 云端 AI 校对请求（前端传入）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloudPolishRequest {

@@ -212,7 +212,8 @@ export async function polishWithClientAi(
     (selection && startOptions?.systemPrompt === VOICE_EDIT_PROMPT))
   const cap = eligible ? await quotaCap(config.provider, config.model).catch(() => 0) : 0
   if (!isCurrent()) return null
-  const timeoutMs = cap ? Math.min(POLISH_TIMEOUT_MS, baseTimeoutMs) : timeoutFixed
+  // With the backup on, both attempts share this one limit. Voice edits keep their usual, longer one.
+  const timeoutMs = timeoutFixed
     ? baseTimeoutMs
     : computeAiPolishTimeoutMs(baseTimeoutMs, inputChars)
 

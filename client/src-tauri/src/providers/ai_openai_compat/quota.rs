@@ -7,7 +7,8 @@ fn deadline_ms() -> u64 {
 }
 
 fn remaining(until: u64) -> Result<Duration, String> {
-    let ms = until.saturating_sub(deadline_ms()).min(2000);
+    // The web side sets the limit (2 s for dictation, longer for voice edits). This only bounds it.
+    let ms = until.saturating_sub(deadline_ms()).min(60_000);
     if ms == 0 {
         return Err("timeout".into());
     }
@@ -54,9 +55,12 @@ pub(crate) async fn send(request: &CloudPolishRequest, until: u64) -> Result<Clo
         body["reasoning"] = serde_json::json!({"effort":"none"});
         body["provider"] = serde_json::json!({
             "allow_fallbacks": false, "require_parameters": true,
+            // Only hosts that OpenRouter lists as neither training on nor keeping the text.
+            "data_collection": "deny", "zdr": true,
             "max_price":{"prompt":1,"completion":2,"request":0}
         });
-        let dir = dirs::data_local_dir().ok_or("budget")?.join("SimpleSayType").join("quota");
+        // APP_DIR keeps test builds out of the real app's spending record.
+        let dir = dirs::data_local_dir().ok_or("budget")?.join(crate::defaults::APP_DIR).join("quota");
         std::fs::create_dir_all(&dir).map_err(|_| "budget")?;
         let path = dir.join(chrono::Utc::now().format("%Y-%m.cents").to_string());
         if !ledger::reserve(
@@ -80,6 +84,8 @@ pub(super) async fn dispatch(
     static CLIENT: OnceLock<Result<reqwest::Client, reqwest::Error>> = OnceLock::new();
     let client = CLIENT.get_or_init(|| {
         reqwest::Client::builder()
+            // Some gateways answer 403 to a request without one.
+            .user_agent(crate::providers::http_client::USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()
