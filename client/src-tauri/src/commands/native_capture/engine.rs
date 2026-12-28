@@ -165,7 +165,8 @@ struct Counters {
 pub enum Fault {
     /// Harmless: the stream goes on and no audio is missing.
     Notice,
-    /// The stream goes on, but audio is missing. Fatal.
+    /// The stream goes on, but audio is missing. Fatal, except before the first audio: there is
+    /// nothing recorded yet that could have a hole.
     Gap,
     /// No more audio will come from this stream. Fatal: what is said from here on is lost, and a
     /// reopened stream would leave a hole.
@@ -219,6 +220,10 @@ impl Sink {
     pub fn fault(&self, fault: Fault, message: String) {
         let _ = self.faults.try_send(message);
         match fault {
+            // Windows leaves the discontinuity flag undefined on the first packet, and cpal reports a
+            // packet's flag before its audio. cpal skips it only at device position 0; some
+            // microphone arrays start at 480.
+            Fault::Gap if self.shared.counters.callbacks.load(Ordering::Relaxed) == 0 => {}
             // A flag, not the message: the queue may be full.
             Fault::Gap => self.shared.counters.gap.store(true, Ordering::Release),
             Fault::Ended => self.dead.store(true, Ordering::Release),

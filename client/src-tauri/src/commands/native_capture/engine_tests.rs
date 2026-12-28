@@ -335,10 +335,30 @@ fn a_harmless_error_is_only_a_warning() {
 }
 
 #[test]
+fn a_discontinuity_on_the_first_packet_is_harmless() {
+    // As an Intel microphone array does on every start: flagged at device position 480, then clean.
+    let mut rig = Rig::new([Ok(48_000)]);
+    let info = rig.start(true).unwrap();
+    let sink = rig.sink();
+    sink.fault(Fault::Gap, "overrun".into());
+    eventually("warning", || rig.page.json("warning").len() == 1);
+    for packet in tone(48_000, 0.5).chunks(480) {
+        sink.audio(packet, 1);
+    }
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert_eq!((stats.errors.len(), stats.warnings.len()), (0, 1), "{:?}", stats.errors);
+    assert_eq!((rig.page.json("error").len(), rig.page.lost().len()), (0, 0));
+    assert_eq!(stats.output_samples, 8_000);
+    assert_eq!(rig.fed().len(), 8_000);
+}
+
+#[test]
 fn a_discontinuity_is_fatal_even_when_the_stream_goes_on() {
     let mut rig = Rig::new([Ok(16_000)]);
     let info = rig.start(false).unwrap();
     let sink = rig.sink();
+    // One packet is enough: only the flag of the very first one means nothing.
+    sink.audio(&tone(16_000, 0.01), 1);
     // More messages than the queue holds: the loss must still arrive.
     for _ in 0..40 {
         sink.fault(Fault::Notice, "noise".into());

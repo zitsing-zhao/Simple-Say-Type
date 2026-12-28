@@ -29,10 +29,12 @@ Rust feeds the local streaming session and the window only gets block counts, RM
 
 An interrupted microphone is never reopened, because a reopened stream leaves a hole. Any known or possible gap cancels the recording: nothing is recognized, polished or pasted, the overlay says **Recording interrupted. Nothing was inserted. Please say it again.**, and the next recording starts normally. That covers:
 
-- a discontinuity reported by WASAPI, or a full internal queue;
+- a discontinuity reported by WASAPI after the first packet, or a full internal queue;
 - 500 ms or more without any callback, mid-recording or before release (a pause in speech does not count: a working microphone keeps delivering silence);
 - the stream ending or the device disappearing, also while the key is being released;
 - the local session closing, or a drain that does not finish within 5 s.
+
+A discontinuity flag on the very first packet is only logged. Windows leaves it undefined there, and some microphone arrays set it on every start.
 
 A refused real-time priority for the audio thread loses nothing. It is logged and the recording finishes normally.
 
