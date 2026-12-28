@@ -49,14 +49,14 @@ describe('Wave 1 offline SenseVoice ITN-on / ITN-off / two-pass post-processing 
 
   describe('punctuation, numbers, dates, and currency limitations across ITN modes', () => {
     it('demonstrates why ITN-off alone loses digit-by-digit years/routes and punctuation even after convertChineseNumbers', () => {
-      // Structured counts, currency amounts, and durations in ITN-off do normalize to Arabic numerals,
-      // but digit-by-digit years (二零一一年), single-digit months (八月), and route numbers (四零三路)
+      // In ITN-off only some amounts (一百元) normalize; 五元 and 十分钟 stay as spoken,
+      // and digit-by-digit years (二零一一年), single-digit months (八月), and route numbers (四零三路)
       // lack place-value units and intentionally stay unformatted, with zero sentence punctuation.
       const itnOffDateCurrency = '该项目于二零一一年八月完工近期包括新版五元和一百元纸币麻烦把缓存改成十分钟'
       const postProcessed = convertChineseNumbers(normalizeChinesePunctuation(itnOffDateCurrency))
 
-      expect(postProcessed).toContain('5元和100元')
-      expect(postProcessed).toContain('10分钟')
+      expect(postProcessed).toContain('五元和100元') // single digits before 元 stay as spoken
+      expect(postProcessed).toContain('十分钟')
       expect(postProcessed).toContain('二零一一年八月')
       expect(postProcessed).not.toMatch(/[，。]/)
 

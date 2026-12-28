@@ -24,6 +24,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", res.display());
     std::fs::copy(res, out.join("test_zh.wav")).unwrap();
 
+    let c = read("src/defaults.rs");
+    let at = c.find("pub const LOCAL_ASR_UNLOAD_IDLE_MINUTES").expect("defaults.rs: LOCAL_ASR_UNLOAD_IDLE_MINUTES is gone");
+    save("defaults.rs", &c[at..at + c[at..].find(';').unwrap() + 1]);
+
     let g = read("src/models/gguf_asr.rs");
     save("gguf_asr.rs", &until(&g, tests, "gguf_asr.rs").replace(
         "include_bytes!(\"../../resources/test_zh.wav\")", "include_bytes!(concat!(env!(\"OUT_DIR\"), \"/test_zh.wav\"))"));

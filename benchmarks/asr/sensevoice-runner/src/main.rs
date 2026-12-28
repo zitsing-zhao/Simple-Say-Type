@@ -18,7 +18,10 @@ mod tauri_stub {
         }
     }
 }
-mod defaults { pub const APP_DIR: &str = "sst-asr-bench"; }
+mod defaults {
+    pub const APP_DIR: &str = "sst-asr-bench";
+    include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
+}
 mod providers {
     pub mod diag { pub fn log(_: &str, _: &str, _: &str) {} }
     pub mod asr_deepseek { include!(concat!(env!("OUT_DIR"), "/asr_deepseek.rs")); }
@@ -49,7 +52,7 @@ mod models {
 
         /// The final pass alone: everything is decoded after the stop key.
         pub fn offline(pcm: &[f32]) -> (String, f64) {
-            let mut d = EngineDecoder(args());
+            let mut d = EngineDecoder::new(args());
             let t = Instant::now();
             let text = Progress::default().finish(&mut d, pcm).expect("decode");
             let ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -65,7 +68,7 @@ mod models {
             let (shared, cancel) = (Arc::new(Shared::new()), CancelToken::new());
             let h = {
                 let (a, s, c) = (app.clone(), Arc::clone(&shared), cancel.clone());
-                std::thread::spawn(move || worker_loop_with_stats(1, Some(a), s, c, EngineDecoder(args())))
+                std::thread::spawn(move || worker_loop_with_stats(1, Some(a), s, c, EngineDecoder::new(args())))
             };
             let t0 = Instant::now();
             let mut fed = 0;

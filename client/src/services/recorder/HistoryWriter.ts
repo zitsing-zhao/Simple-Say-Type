@@ -114,7 +114,8 @@ export class HistoryWriter {
         ? params.historyEnabled
         : await getSetting('historyEnabled', false)
       if (!historyEnabled) {
-        this.audioArchive.clear(runId)
+        // The user may have turned history off after the audio was saved: delete that file too.
+        this.audioArchive.discard(runId)
         return 'none'
       }
       artifact = await this.audioArchive.take(runId)
@@ -213,7 +214,8 @@ export class HistoryWriter {
         : await getSetting('historyEnabled', false)
       if (!params.isRunCurrent()) return { aborted: true }
       if (!historyEnabled) {
-        this.audioArchive.clear(runId)
+        // The user may have turned history off after the audio was saved: delete that file too.
+        this.audioArchive.discard(runId)
         return { aborted: false, artifact: null }
       }
       if (historyEnabled) {

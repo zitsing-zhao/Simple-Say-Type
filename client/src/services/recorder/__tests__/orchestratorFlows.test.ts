@@ -1355,7 +1355,7 @@ describe('RecorderOrchestrator 语音翻译 / 随便问', () => {
   })
 
   it('翻译没完成：不插原文，弹结果卡说明这是没翻译的原文', async () => {
-    h.state.settings = { shortcutTranslate: 'Control+Alt+T' }
+    h.state.settings = { historyEnabled: true, shortcutTranslate: 'Control+Alt+T' }
     await startedOrchestrator()
     await toggleTwice('translate')
 
@@ -1372,6 +1372,7 @@ describe('RecorderOrchestrator 语音翻译 / 随便问', () => {
     h.state.settings = {
       aiEnabled: true,
       shortcutAsk: 'Control+Alt+Q',
+      historyEnabled: true,
       'cloudAi.provider': 'deepseek',
       'cloudAi.apiUrl': 'https://api.deepseek.com',
       'cloudAi.apiKey': 'sk-test',
@@ -1758,7 +1759,7 @@ describe('Wave 1 runtime regressions: default-off history IPC & startup safeguar
     provider.callbacks!.onDone()
     await flush(60)
 
-    expect(bridge.pasteText).toHaveBeenCalledWith('默认关闭历史', expect.anything())
+    expect(vi.mocked(bridge.pasteText).mock.calls[0][0]).toBe('默认关闭历史')
     expect(saveRecordingAudio).not.toHaveBeenCalled()
     expect(addHistory).not.toHaveBeenCalled()
     expect(store.history).toHaveLength(0)
@@ -1802,6 +1803,34 @@ describe('Wave 1 runtime regressions: default-off history IPC & startup safeguar
     expect(bridge.deleteAudioFile).toHaveBeenCalledTimes(1)
     expect(store.history).toHaveLength(0)
     expect(orch.getState()).toBe('idle')
+  })
+
+  it('deletes audio already on disk when history is turned off before the result arrives', async () => {
+    await startedOrchestrator()
+    await recordAndRelease(2)
+    expect(saveRecordingAudio).toHaveBeenCalled()
+
+    orch.setHistorySettingsCache({ historyEnabled: false })
+    provider.callbacks!.onFinal(finalResult('turned off mid-run'))
+    await flush(60)
+
+    expect(store.history).toHaveLength(0)
+    expect(bridge.deleteAudioFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not let a settings refresh already in flight switch history back on', async () => {
+    await startedOrchestrator()
+    const refreshing = orch.refreshRuntimeSettings()
+    orch.setHistorySettingsCache({ historyEnabled: false, audioRetentionEnabled: false })
+    await refreshing
+    vi.mocked(saveRecordingAudio).mockClear()
+
+    await recordAndRelease(2)
+    provider.callbacks!.onFinal(finalResult('stays off'))
+    await flush(60)
+
+    expect(saveRecordingAudio).not.toHaveBeenCalled()
+    expect(store.history).toHaveLength(0)
   })
 
   it('skips cloud ASR settings IPC in applyStreamingActive when in local mode', async () => {

@@ -115,11 +115,6 @@ export class AudioArchiveService {
     this.begin(runId, chunks, options)
   }
 
-  /** 移除本代已结束且不需要读取的占位存档（如关闭历史记录时）。 */
-  clear(runId: number): void {
-    this.archives.delete(runId)
-  }
-
   /** 取回本代已存档的音频；返回 null 表示这一代没有存档（例如时长不足没进 processing）。 */
   async take(
     runId: number,

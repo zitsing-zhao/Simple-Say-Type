@@ -212,6 +212,8 @@ export class RecorderOrchestrator {
   private runSequence = 0
   private activeRunId = 0
   private profile?: StageProfile
+  /** Bumped by every history switch, so a refresh already in flight cannot restore the old value. */
+  private historySettingsRevision = 0
 
   private textInsertionInFlight = false
   /**
@@ -804,6 +806,7 @@ export class RecorderOrchestrator {
 
   /** 仅更新历史记录与录音保留开关缓存，供数据设置页切换后立即生效，避免录音收尾重复查库 IPC。 */
   setHistorySettingsCache(patch: { historyEnabled?: boolean; audioRetentionEnabled?: boolean }) {
+    this.historySettingsRevision += 1
     if (patch.historyEnabled !== undefined) this.settings.historyEnabled = Boolean(patch.historyEnabled)
     if (patch.audioRetentionEnabled !== undefined) this.settings.audioRetentionEnabled = Boolean(patch.audioRetentionEnabled)
   }
@@ -837,6 +840,7 @@ export class RecorderOrchestrator {
   }
 
   async refreshRuntimeSettings() {
+    const historyRevision = this.historySettingsRevision
     // 核心设置、语音动作、悬浮窗设置、热词与服务器语言彼此独立，一次并行拉齐，
     // 避免启动或设置刷新时串行等待四轮 IPC。
     // 客户端运行时信息（区域/内存/主机名等）是进程内静态元数据，已移出此热路径，
@@ -942,8 +946,9 @@ export class RecorderOrchestrator {
       tapToToggle: Boolean(tapToToggle),
       polishStyle: polishStyle === 'raw' || polishStyle === 'light' || polishStyle === 'smart' ? polishStyle : null,
       vocabulary: parseVocabulary(vocabulary),
-      historyEnabled: Boolean(historyEnabled),
-      audioRetentionEnabled: Boolean(audioRetentionEnabled),
+      ...(historyRevision === this.historySettingsRevision
+        ? { historyEnabled: Boolean(historyEnabled), audioRetentionEnabled: Boolean(audioRetentionEnabled) }
+        : {}),
       hotwords: hotwordsResult.value,
       language: languageResult.value,
     }
