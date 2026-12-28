@@ -2,6 +2,7 @@
 // 覆盖所有支持 /v1/chat/completions 的服务：DeepSeek、通义、豆包（火山方舟）等
 
 use super::diag;
+pub(crate) mod quota;
 use super::prompt::wrap_user_text;
 use super::types::{AiProviderConfig, AiResult, TestResult, TextContext};
 use std::collections::HashMap;
@@ -1643,6 +1644,20 @@ mod tests {
             raw_req
         });
         (format!("http://{}/v1", addr), handle)
+    }
+
+    #[tokio::test]
+    async fn quota_forwards_only_status_and_reset_headers() {
+        let response = b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 3\r\nX-RateLimit-Reset-Tokens: 1m2s\r\nX-Private: secret\r\nConnection: close\r\n\r\nsecret";
+        let (url, server) = spawn_mock_http_once(response.to_vec());
+        let cfg = config("groq", &url, "qwen/qwen3.8-27b");
+        let body = build_polish_body(&cfg.model, "system", "private", 7);
+        let until = chrono::Utc::now().timestamp_millis() as u64 + 2000;
+        let err = quota::dispatch(&cfg, &body, until, Instant::now()).await.unwrap_err();
+        assert!(server.join().unwrap().contains("private"));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&err).unwrap(), serde_json::json!({
+            "status": 429, "limits": {"retry-after":"3", "x-ratelimit-reset-tokens":"1m2s"}
+        }));
     }
 
     #[tokio::test]

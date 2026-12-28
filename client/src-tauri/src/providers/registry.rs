@@ -11,9 +11,12 @@ use crate::error_protocol;
 
 /// 云端 AI 校对（Tauri command）
 #[tauri::command]
-pub async fn cloud_polish(request: CloudPolishRequest) -> Result<AiResult, String> {
+pub async fn cloud_polish(request: CloudPolishRequest) -> Result<CloudPolishResult, String> {
+    if let Some(until) = request.quota_deadline_ms {
+        return ai_openai_compat::quota::send(&request, until).await;
+    }
     let config = &crate::secrets::resolve(request.ai_config.clone())?;
-    match config.provider.as_str() {
+    let result = match config.provider.as_str() {
         // Groq 与智谱都是标准的 OpenAI 兼容 chat/completions，直接复用通用实现，
         // 不需要单独的文件（base_url 已带版本段 /v1、/v4，normalize_base_url 会原样保留）。
         //
@@ -43,7 +46,8 @@ pub async fn cloud_polish(request: CloudPolishRequest) -> Result<AiResult, Strin
             "connect_failed",
             format!("Unknown AI provider: {}", other),
         )),
-    }
+    }?;
+    Ok(CloudPolishResult { result, quota_status: None })
 }
 
 /// 「随便问」：回答一句口述的问题，可选联网（Tauri command）
