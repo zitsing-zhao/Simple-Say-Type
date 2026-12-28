@@ -86,6 +86,116 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+describe('opt-in quota fallback', () => {
+  const smart = { style: 'smart', context: 'neutral', vocabulary: vocab } as const
+  const settings = { 'cloudAi.quotaFallbackEnabled': true, 'cloudAi.backupMonthlyCapCents': 100 }
+  const ok = { text: 'Hello.', elapsed_ms: 10 }
+  const failure = (status: number, limits = {}) => JSON.stringify({ status, limits })
+  const providers = () => mocks.invoke.mock.calls.map(([, arg]) => arg.request.ai_config.provider)
+  beforeEach(() => {
+    setSettings(settings)
+    mocks.invoke.mockReset().mockResolvedValue(ok)
+  })
+
+  it.each([0, -1, 0.1, 10001, '10', NaN])('no backup for invalid cap %s', async cap => {
+    setSettings({ ...settings, 'cloudAi.backupMonthlyCapCents': cap })
+    mocks.invoke.mockRejectedValueOnce(failure(503))
+    await runPolish('hello', smart)
+    expect(providers()).toEqual(['groq'])
+  })
+
+  it('respects disabled, custom model and Raw', async () => {
+    mocks.invoke.mockRejectedValue(failure(503))
+    setSettings({ ...settings, 'cloudAi.quotaFallbackEnabled': false })
+    await runPolish('hello', smart)
+    setSettings({ ...settings, 'cloudAi.model': 'other' })
+    await runPolish('hello', smart)
+    setSettings(settings)
+    await runPolish('hello', { ...smart, style: 'raw' })
+    expect(providers()).toEqual(['groq', 'groq'])
+  })
+
+  it.each(['smart', 'light'] as const)('short %s uses sequential managed keys', async style => {
+    mocks.invoke.mockRejectedValueOnce(failure(503))
+    const result = await runPolish('hello', { ...smart, style })
+    expect(providers()).toEqual(['groq', 'openrouter'])
+    expect(mocks.hasApiKey.mock.calls).toEqual([['groq'], ['openrouter']])
+    expect(result).toMatchObject({ llmText: 'Hello.', aiProvider: 'openrouter' })
+    const requests = mocks.invoke.mock.calls.map(([, arg]) => arg.request)
+    expect(requests.map(r => r.ai_config.model)).toEqual(['qwen/qwen3.8-27b', 'deepseek/deepseek-v4.1-flash'])
+    expect(requests[0].quota_deadline_ms).toBe(requests[1].quota_deadline_ms)
+    for (const r of requests) expect(r).toMatchObject({ text_context: null, ai_config: { api_key: '' }, backup_cap_cents: 100 })
+  })
+
+  it.each(['offline', 'timeout', failure(400), failure(401), failure(403), 'secret_marker'])('stops on %s', async err => {
+    mocks.invoke.mockRejectedValueOnce(err)
+    expect((await runPolish('tory', smart))?.llmText).toBe('Tauri')
+    expect(providers()).toEqual(['groq'])
+    expect(JSON.stringify(mocks.log.mock.calls)).not.toContain('secret_marker')
+    if (err.includes('401') || err.includes('403')) expect(JSON.stringify(mocks.log.mock.calls)).toContain('saved API key')
+  })
+
+  it('preserves the selection when backup budget is exhausted and sends only the edit', async () => {
+    mocks.invoke.mockRejectedValueOnce(failure(502)).mockRejectedValueOnce('budget')
+    const result = await polishWithClientAi({
+      asrText: 'shorten', policy: livePolicy(), logSource: 'local',
+      outcomeContext: { operationId: crypto.randomUUID(), trigger: 'live' },
+      startOptions: { runId: 1, systemPrompt: VOICE_EDIT_PROMPT,
+        textContext: { source: 'private', selectedText: 'Original.', textBefore: 'private', textAfter: 'private', selectionTruncated: false } },
+    })
+    expect(result).toMatchObject({ llmText: 'Original.', contextApplied: false })
+    expect(providers()).toEqual(['groq', 'openrouter'])
+    for (const [, arg] of mocks.invoke.mock.calls) expect(arg.request.text_context).toEqual({ selectedText: 'Original.' })
+    expect(JSON.stringify(mocks.invoke.mock.calls)).not.toContain('"private"')
+  })
+
+  it('rechecks cancellation after credential lookup', async () => {
+    let current = true
+    mocks.invoke.mockRejectedValueOnce(failure(503))
+    mocks.hasApiKey.mockResolvedValueOnce(true).mockImplementationOnce(async () => { current = false; return true })
+    expect(await runPolish('hello', smart, { isCurrent: () => current })).toBeNull()
+    expect(providers()).toEqual(['groq'])
+  })
+
+  it('uses only the remaining 200 ms and ignores late success', async () => {
+    vi.useFakeTimers()
+    mocks.invoke.mockImplementationOnce(() => new Promise((_, reject) => setTimeout(() => reject(failure(503)), 1800)))
+      .mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(ok), 300)))
+    const result = runPolish('hello', smart)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(await result).toMatchObject({ llmText: 'hello', aiStatus: 'failed', aiReason: 'call_timeout' })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(providers()).toEqual(['groq', 'openrouter'])
+  })
+
+  it('honors exhaustion on a successful response', async () => {
+    vi.useFakeTimers()
+    mocks.invoke.mockResolvedValueOnce({ ...ok, quota_status: failure(200, {
+      'x-ratelimit-remaining-tokens': '0', 'x-ratelimit-reset-tokens': '2s',
+    }) })
+    await runPolish('hello', smart)
+    await runPolish('hello', smart)
+    expect(providers()).toEqual(['groq', 'openrouter'])
+    await vi.advanceTimersByTimeAsync(2000)
+  })
+
+  it('skips both exhausted providers until their respective resets', async () => {
+    vi.useFakeTimers()
+    await vi.advanceTimersByTimeAsync(3000)
+    mocks.invoke.mockRejectedValueOnce(failure(429, { 'retry-after': '2', 'x-ratelimit-reset-requests': '1m2s' }))
+      .mockRejectedValueOnce(failure(429, { 'x-ratelimit-reset': String(Date.now() + 5000) }))
+    await runPolish('hello', smart)
+    await vi.advanceTimersByTimeAsync(3000)
+    await runPolish('hello', smart)
+    expect(providers()).toEqual(['groq', 'openrouter'])
+    await vi.advanceTimersByTimeAsync(3000)
+    await runPolish('hello', smart)
+    await vi.advanceTimersByTimeAsync(56000)
+    await runPolish('hello', smart)
+    expect(providers()).toEqual(['groq', 'openrouter', 'openrouter', 'groq'])
+  })
+})
+
 describe('light cleanup fallback (legacy systemPrompt path)', () => {
   const raw = '嗯 deploy the API 到 staging '.repeat(40)
   const cleanup = () => polishWithClientAi({

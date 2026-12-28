@@ -85,9 +85,21 @@ pub struct CloudTranscribeRequest {
     pub hotwords: Vec<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct CloudPolishResult {
+    #[serde(flatten)]
+    pub result: AiResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_status: Option<String>,
+}
+
 /// 云端 AI 校对请求（前端传入）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CloudPolishRequest {
+    #[serde(default)]
+    pub quota_deadline_ms: Option<u64>,
+    #[serde(default)]
+    pub backup_cap_cents: Option<u32>,
     pub text: String,
     pub ai_config: AiProviderConfig,
     #[serde(default)]

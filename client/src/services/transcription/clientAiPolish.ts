@@ -22,6 +22,8 @@ import type { AiExecutionSource, AiExecutionStatus, StartOptions } from './types
 import { CLIENT_AI_TIMEOUT_MS, computeAiPolishTimeoutMs } from './aiTimeout'
 import { looksUntranslated, withStrictTranslation } from '../voiceActions/untranslated'
 import { applyTextReplacementsBeforeAi } from '../textReplacement'
+import { VOICE_EDIT_PROMPT } from './lightPrompts'
+import { quotaCap, quotaPolish } from './quotaFallback'
 
 interface AiResult {
   text: string
@@ -178,7 +180,8 @@ export async function polishWithClientAi(
     return toResult(skippedPolicy, {}, options, undefined, preparedText)
   }
 
-  const config = startOptions?.selectionAiConfig ?? await loadClientAiConfig()
+  const started = Date.now()
+  let config = startOptions?.selectionAiConfig ?? await loadClientAiConfig()
   if (!isCurrent()) return null
 
   const ready = await isClientAiReady(config)
@@ -204,7 +207,12 @@ export async function polishWithClientAi(
     : defaultTimeoutMs
   const inputChars = aiInput.length + (startOptions?.textContext?.selectedText?.length ?? 0)
   const timeoutFixed = Boolean(startOptions?.aiTimeoutFixed || polishOptions)
-  const timeoutMs = timeoutFixed
+  const selection = startOptions?.textContext?.selectedText
+  const eligible = !startOptions?.translateTarget && (prepared?.request ||
+    (selection && startOptions?.systemPrompt === VOICE_EDIT_PROMPT))
+  const cap = eligible ? await quotaCap(config.provider, config.model).catch(() => 0) : 0
+  if (!isCurrent()) return null
+  const timeoutMs = cap ? Math.min(POLISH_TIMEOUT_MS, baseTimeoutMs) : timeoutFixed
     ? baseTimeoutMs
     : computeAiPolishTimeoutMs(baseTimeoutMs, inputChars)
 
@@ -230,6 +238,13 @@ export async function polishWithClientAi(
   const wireApiKey = managedProvider ? '' : config.apiKey
 
   const callOnce = async (systemPrompt: string | null): Promise<AiResult> => {
+    if (cap) {
+      return quotaPolish({
+        text: aiInput, prompt: systemPrompt, selected: polishOptions ? undefined : selection,
+        cap, until: started + timeoutMs, current: isCurrent,
+        onAttempt: (provider, model) => { config = { ...config, provider, model } },
+      })
+    }
     let timeoutId: ReturnType<typeof setTimeout> | undefined
     let settled = false
     const request = invoke<AiResult>('cloud_polish', {
