@@ -15,6 +15,12 @@ Speech is recognised on your own PC with SenseVoice Small, so dictation works of
 
 It works with Groq (the default), OpenAI, OpenRouter, or another OpenAI-compatible address. Each dictation sends the text, the kind of writing (such as "chat") and any vocabulary entries that appear in it. Audio, window titles and surrounding text are never sent. If the answer takes longer than two seconds, fails or looks wrong, the text recognised on your PC is inserted instead. Editing by voice also uses this service: it sends the selected text and your spoken instruction.
 
+**Backup for Polish** is off by default. If you turn it on under Polish, requests that Groq turns down because of a usage limit or a server error go to DeepSeek V4.1 Flash through OpenRouter instead. It needs a separate OpenRouter key and may cost money:
+
+- You set a monthly limit in US dollars. Each try counts as at least one cent, even if it fails, so $1.00 allows up to 100 tries. The real charge is usually lower. The limit covers only this app's backup requests and resets on the 1st (UTC).
+- The same text is sent as to Groq, and only to hosts that OpenRouter lists as neither keeping it nor training on it.
+- It works only with Groq's default model. A slow or unreachable Groq does not trigger it; your own recognised text is inserted instead.
+
 **Vocabulary** holds names and terms with the ways they get misheard. An entry is either always corrected on your PC, or left for the AI to decide from the sentence (for example "Cloud" or "Claude").
 
 API keys are kept in Windows Credential Manager, not in the app's settings, backups or logs.
