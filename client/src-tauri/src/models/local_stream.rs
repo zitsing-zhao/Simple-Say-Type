@@ -823,19 +823,33 @@ struct FeedMeta {
 #[tauri::command]
 pub async fn local_stream_feed(request: tauri::ipc::Request<'_>) -> Result<bool, String> {
     let (meta, pcm): (FeedMeta, Vec<u8>) = crate::ipc_body::split_framed(&request)?;
+    feed_samples(
+        meta.session_id,
+        pcm.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])),
+    )
+}
+
+/// Called on the capture worker, never the device callback. Keep ACTIVE locked
+/// through append so replacement, cancellation and finish cannot split a block.
+#[cfg(target_os = "windows")]
+pub(crate) fn feed_native(session_id: u64, pcm: &[i16]) -> Result<bool, String> {
+    feed_samples(session_id, pcm.iter().copied())
+}
+
+fn feed_samples(session_id: u64, samples: impl Iterator<Item = i16>) -> Result<bool, String> {
     let guard = ACTIVE.lock().map_err(|e| e.to_string())?;
-    let Some(active) = guard.as_ref().filter(|a| a.id == meta.session_id) else {
+    let Some(active) = guard.as_ref().filter(|a| a.id == session_id) else {
         return Ok(false);
     };
+    if active.worker.is_finished() {
+        return Ok(false);
+    }
     {
         let mut input = active.shared.input.lock().map_err(|e| e.to_string())?;
         if input.finishing || input.canceled {
             return Ok(false);
         }
-        input.samples.extend(
-            pcm.chunks_exact(2)
-                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0),
-        );
+        input.samples.extend(samples.map(|sample| sample as f32 / 32768.0));
     }
     active.shared.wake.notify_all();
     Ok(true)
@@ -878,6 +892,34 @@ pub fn local_stream_cancel(session_id: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn native_feed_only_appends_to_the_live_session() {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let shared = Arc::new(Shared::new());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = wait.recv();
+            Ok(String::new())
+        });
+        let active = Active {
+            id,
+            shared: Arc::clone(&shared),
+            cancel: CancelToken::new(),
+            worker,
+        };
+        assert!(ACTIVE.lock().unwrap().replace(active).is_none());
+        assert!(!feed_native(id + 1, &[1]).unwrap());
+        assert!(feed_native(id, &[i16::MIN, 0, 16384]).unwrap());
+        shared.input.lock().unwrap().finishing = true;
+        assert!(!feed_native(id, &[2]).unwrap());
+        let active = take_if(id).unwrap();
+        assert!(!feed_native(id, &[3]).unwrap());
+        assert_eq!(shared.input.lock().unwrap().samples, vec![-1.0, 0.0, 0.5]);
+        release.send(()).unwrap();
+        active.worker.join().unwrap().unwrap();
+    }
 
     /// 不加载模型的解码器：返回块长度（秒，一位小数），记录调用次数。
     #[derive(Default)]

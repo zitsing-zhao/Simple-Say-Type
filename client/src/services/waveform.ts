@@ -67,6 +67,15 @@ export function resetWaveformBarState(
   state.peakLevel = 0.05
 }
 
+/** A native level is one point in a scrolling RMS history. */
+export function computeBarsFromLevel(rms: number, state: WaveformBarState, opts?: WaveformBarOptions): number[] {
+  const { barCount, minHeight, maxHeight } = { ...BAR_DEFAULTS, ...opts }
+  if (state.prevHeights.length !== barCount) resetWaveformBarState(state, barCount, minHeight)
+  state.prevHeights.shift()
+  state.prevHeights.push(Math.max(minHeight, maxHeight * Math.tanh(rms * 12)))
+  return [...state.prevHeights]
+}
+
 export function computeBarsFromPCM(
   pcm: Int16Array,
   state: WaveformBarState,

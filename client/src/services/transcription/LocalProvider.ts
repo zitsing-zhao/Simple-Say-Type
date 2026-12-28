@@ -4,7 +4,7 @@
 //
 // 开了「流式实时字幕」时，录音过程中同时把音频推给 Rust 的本地流式会话
 // （models/local_stream.rs），边说边收到临时文字；松键后由会话给出最终结果。
-// 会话出任何问题都回落到「录完整段识别」，完整音频始终在 pcmBuffers 里。
+// 只有前端持有完整 PCM 时才能回落到整段识别。Windows 直连会话失败时直接报错。
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -14,7 +14,7 @@ import { addRuntimeEvent } from '../debugLog'
 import { BufferedProvider } from './BufferedProvider'
 import { polishWithClientAi } from './clientAiPolish'
 import { policyFromSnapshot, resolveAndLogAiOutcome, type AiOutcomeContext } from './aiPolicy'
-import type { StartOptions, TranscriptionCallbacks } from './types'
+import type { StartOptions, StopOptions, TranscriptionCallbacks } from './types'
 
 /** 推流间隔。和云端流式一致：太密是白白多发 IPC，太疏临时文字跟不上。 */
 const STREAM_FLUSH_MS = 200
@@ -61,6 +61,7 @@ export class LocalProvider extends BufferedProvider {
   readonly mode = 'local' as const
 
   private stream: LocalStream | null = null
+  private preparing: Promise<void> | null = null
 
   /**
    * 本地模式的"就绪"= 选中的模型已完整下载到本地。
@@ -111,7 +112,7 @@ export class LocalProvider extends BufferedProvider {
     return true
   }
 
-  protected async processAudio(pcm: Uint8Array, durationSec: number, runId: number): Promise<void> {
+  protected async processAudio(pcm: Uint8Array | null, durationSec: number, runId: number): Promise<void> {
     if (!this.isRunCurrent(runId)) return
     const startOpts = this.startOpts
     const startTime = performance.now()
@@ -121,12 +122,13 @@ export class LocalProvider extends BufferedProvider {
     let asrMs = 0
 
     try {
-      const streamed = await this.finishStream(runId)
+      const streamed = await this.finishStream(runId, pcm === null)
       if (!this.isRunCurrent(runId)) return
       if (streamed) {
         asrText = streamed.text
         asrMs = streamed.elapsed_ms
       } else {
+        if (!pcm) throw new Error('Local streaming session is no longer active')
         const engine = await readEngineSettings()
         if (!this.isRunCurrent(runId)) return
         const result = await bridge.localTranscribeRaw(pcm, engine)
@@ -203,8 +205,25 @@ export class LocalProvider extends BufferedProvider {
   start(opts: StartOptions): boolean {
     if (!super.start(opts)) return false
     // 重新识别历史录音是一次性推完的，边推边识别只会白算
-    if (opts.source !== 'history_reprocess') void this.prepareRun(opts)
+    this.preparing = opts.source !== 'history_reprocess' ? this.prepareRun(opts) : null
     return true
+  }
+
+  async nativeStreamSession(runId: number): Promise<number | null> {
+    await this.preparing
+    const stream = this.stream
+    if (!this.isRunCurrent(runId) || !this.sessionActive || this.pcmBuffers.length ||
+        !stream || stream.runId !== runId || stream.broken) return null
+    return stream.sessionId
+  }
+
+  stop(opts?: StopOptions): boolean {
+    const native = opts?.nativeStream
+    if (!native) return super.stop(opts)
+    const stream = this.stream
+    if (!this.sessionActive || !stream || stream.runId !== this.activeRunId ||
+        stream.sessionId !== native.sessionId || this.pcmBuffers.length) return false
+    return this.stopSession(runId => this.processAudio(null, native.outputSamples / 16000, runId))
   }
 
   sendAudio(buffer: ArrayBuffer): void {
@@ -346,9 +365,9 @@ export class LocalProvider extends BufferedProvider {
 
   /**
    * 松键后从流式会话拿最终结果。没有可用的会话返回 null，调用方整段识别；
-   * 会话收尾失败也返回 null（完整录音还在，整段再识别一次，等于自动重试）。
+   * 直连会话没有整段 PCM，收尾失败必须报错。
    */
-  private async finishStream(runId: number): Promise<{ text: string; elapsed_ms: number } | null> {
+  private async finishStream(runId: number, direct: boolean): Promise<{ text: string; elapsed_ms: number } | null> {
     const stream = this.stream
     if (!stream || stream.runId !== runId) return null
     if (stream.timer) { clearInterval(stream.timer); stream.timer = null }
@@ -363,6 +382,10 @@ export class LocalProvider extends BufferedProvider {
       this.closeStream(stream, false)
       return result
     } catch (err) {
+      if (direct) {
+        this.closeStream(stream, true)
+        throw err
+      }
       addRuntimeEvent('warn', 'local', 'Local streaming finish failed; recognizing the full recording instead', { error: String(err) })
       this.closeStream(stream, false)
       return null

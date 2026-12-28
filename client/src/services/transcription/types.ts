@@ -119,6 +119,8 @@ export interface StartOptions {
 }
 
 export interface StopOptions {
+  /** Drained by the Windows capture worker directly into this local stream. */
+  nativeStream?: { sessionId: number; outputSamples: number }
   pttHoldMs?: number
   /**
    * 松键时才知道的「这次别做 AI 整理」。录音时长要等录完才知道，而服务器模式的 AI
@@ -155,6 +157,8 @@ export interface TranscriptionProvider {
 
   /** 开始一次转写会话 */
   start(opts: StartOptions): boolean
+
+  nativeStreamSession?(runId: number): Promise<number | null>
 
   /** 立即取消当前会话；允许底层任务自然结束，但之后不得再上抛任何结果。 */
   cancel(): void

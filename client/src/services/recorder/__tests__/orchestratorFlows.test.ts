@@ -115,7 +115,7 @@ const provider = vi.hoisted(() => ({
 }))
 
 vi.mock('../../transcription', () => ({
-  getProvider: () => provider,
+  getProvider: () => localProvider ?? provider,
   MID_SESSION_DISCONNECT_ERROR: 'mid_session_disconnect',
 }))
 vi.mock('../../transcription/serverAiSource', () => ({ getRuntimeServerAiSource: () => 'managed' }))
@@ -149,7 +149,8 @@ vi.mock('../../debugLog', () => ({
 vi.mock('../../audioFileService', () => ({
   saveRecordingAudio: vi.fn(async (id: string) => `C:/audio/${id}.wav`),
 }))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined), Channel: class {} }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }))
 vi.mock('../../textInsertion', () => ({
   captureActiveInsertionTarget: vi.fn(() => 'external'),
   clearCapturedInsertionTarget: vi.fn(),
@@ -178,6 +179,9 @@ import { addRuntimeEvent } from '../../debugLog'
 import { addHistory, deleteHistory, getSetting } from '../../store'
 import { saveRecordingAudio } from '../../audioFileService'
 import { RecorderOrchestrator } from '../RecorderOrchestrator'
+import { LocalProvider } from '../../transcription/LocalProvider'
+
+let localProvider: LocalProvider | undefined
 
 // ── 驱动工具 ──
 
@@ -287,6 +291,197 @@ beforeEach(() => {
 afterEach(() => {
   orch?.cleanup()
   vi.useRealTimers()
+})
+
+describe('Windows direct local dictation', () => {
+  const device = { uid: 'native', name: 'Synthetic', isDefault: true, isVirtual: false }
+  let event: (message: unknown) => void
+  let start: () => Promise<void>
+  let drain: () => Promise<void>
+  let outputSamples: number
+  let streamAvailable: boolean
+  const commands = () => vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)
+  const level = (samples = 480, finishedSpeaking = true, rms = 0.1) =>
+    event({ type: 'level', samples, rms, finishedSpeaking })
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0' })
+    vi.stubGlobal('localStorage', { getItem: () => null })
+    h.state.settings = { streamingDisplayEnabled: true }
+    vi.mocked(startCapture).mockClear()
+    localProvider = new LocalProvider()
+    start = drain = async () => {}
+    outputSamples = 16000
+    streamAvailable = true
+    vi.mocked(invoke).mockClear().mockImplementation(async (cmd, args) => {
+      switch (cmd) {
+        case 'list_downloaded_models': return [{ id: 'sensevoice-small-gguf', complete: true }]
+        case 'local_stream_open':
+          if (!streamAvailable) throw new Error('unavailable')
+          return 7
+        case 'native_capture_list_devices': return [device]
+        case 'native_capture_start':
+          event = (args as { onEvent: { onmessage: typeof event } }).onEvent.onmessage
+          await start()
+          return { ...device, sessionId: 31 }
+        case 'native_capture_stop':
+          await drain()
+          event({ type: 'end' })
+          return { outputSamples, errors: [] }
+        case 'local_stream_finish': return { text: 'sample', elapsed_ms: 10 }
+      }
+    })
+  })
+
+  afterEach(() => {
+    localProvider?.disconnect()
+    localProvider = undefined
+    vi.mocked(invoke).mockImplementation(async () => undefined)
+    vi.unstubAllGlobals()
+  })
+
+  async function begin() {
+    await startedOrchestrator()
+    orch.captureTailMs = 150
+    emit('ptt-down')
+    await flush(100)
+  }
+
+  it('starts listening on levels, skips a quiet tail and uses drained samples exactly once', async () => {
+    let release!: () => void
+    drain = () => new Promise(resolve => { release = resolve })
+    Object.assign(h.state.settings, { aiEnabled: true, aiMinDurationSec: 2 })
+    const stop = vi.spyOn(localProvider!, 'stop')
+    await begin()
+    expect(invoke).toHaveBeenCalledWith('native_capture_start', expect.objectContaining({ deviceUid: null, streamSessionId: 7 }))
+    expect(overlayStates()).not.toContain('listening')
+    level()
+    expect(overlayStates()).toContain('listening')
+    expect(invoke).toHaveBeenCalledWith('native_capture_ack', { sessionId: 31 })
+    emit('ptt-up')
+    emit('ptt-up')
+    await flush()
+    expect(commands()).toContain('native_capture_stop')
+    expect(commands()).not.toContain('local_stream_finish')
+    release()
+    await flush(120)
+    expect(stop).toHaveBeenCalledWith(expect.objectContaining({
+      nativeStream: { sessionId: 7, outputSamples: 16000 },
+      aiPolicy: expect.objectContaining({ audioMs: 1000, minAudioMs: 2000, reason: 'duration_below_min' }),
+    }))
+    expect(commands().filter(c => c === 'local_stream_finish')).toHaveLength(1)
+    expect(commands()).not.toContain('local_stream_feed')
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(bridge.pasteText).toHaveBeenCalledTimes(1)
+  })
+
+  it('honors release during open and retains the 150ms voiced tail', async () => {
+    let opened!: () => void
+    start = () => new Promise(resolve => { opened = resolve })
+    await begin()
+    level(480, false)
+    emit('ptt-up')
+    opened()
+    await flush(80)
+    await vi.advanceTimersByTimeAsync(149)
+    expect(commands()).not.toContain('native_capture_stop')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(commands()).toContain('local_stream_finish')
+  })
+
+  it('closes a pending open on Esc without retry or recognition', async () => {
+    let opened!: () => void
+    start = () => new Promise(resolve => { opened = resolve })
+    await begin()
+    emit('escape', { mode: 'cancel_recording', token: 1 })
+    opened()
+    await flush(100)
+    expect(commands()).toContain('native_capture_stop')
+    expect(commands()).toContain('local_stream_cancel')
+    expect(commands()).not.toContain('local_stream_finish')
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
+  })
+
+  it('cancels during drain and ignores callbacks from the prior channel on the next run', async () => {
+    let release!: () => void
+    drain = () => new Promise(resolve => { release = resolve })
+    await begin()
+    const old = event
+    level()
+    emit('ptt-up')
+    await flush()
+    emit('escape', { mode: 'cancel_recording', token: 1 })
+    release()
+    await flush(80)
+    expect(commands()).not.toContain('local_stream_finish')
+    expect(commands().filter(c => c === 'native_capture_stop')).toHaveLength(1)
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+    drain = async () => {}
+    emit('ptt-down')
+    await flush(100)
+    old({ type: 'lost', reason: 'stalled' })
+    level()
+    emit('ptt-up')
+    await flush(100)
+    expect(bridge.pasteText).toHaveBeenCalledTimes(1)
+  })
+
+  it('discards sub-threshold drained audio even if metadata suggested a longer run', async () => {
+    outputSamples = 7999
+    await begin()
+    level(8000)
+    emit('ptt-up')
+    await flush(80)
+    expect(commands()).toContain('local_stream_cancel')
+    expect(commands()).not.toContain('local_stream_finish')
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+  })
+
+  it('keeps ACKing silent levels beyond 20s and discards on loss', async () => {
+    await begin()
+    for (let i = 0; i < 22; i++) {
+      level(16000, false, 0)
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    expect(commands().filter(c => c === 'native_capture_ack')).toHaveLength(22)
+    outputSamples = 22 * 16000
+    event({ type: 'lost', reason: 'disconnected' })
+    await flush(80)
+    expect(commands()).toContain('local_stream_cancel')
+    expect(commands()).not.toContain('local_stream_finish')
+    expect(overlayStates()).toContain('error')
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+  })
+
+  it.each(['rollback', 'archive', 'stream', 'setup', 'explicit'])('uses only browser audio for %s', async reason => {
+    if (reason === 'rollback') vi.stubGlobal('localStorage', { getItem: () => 'off' })
+    if (reason === 'archive') Object.assign(h.state.settings, { historyEnabled: true, audioRetentionEnabled: true })
+    if (reason === 'stream') streamAvailable = false
+    if (reason === 'setup') start = async () => { throw new Error('unsupported') }
+    if (reason === 'explicit') h.state.settings.selectedMic = 'web-id'
+    await begin()
+    expect(startCapture).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(startCapture).mock.calls[0][0]).toBe(reason === 'explicit' ? 'web-id' : undefined)
+    if (reason !== 'setup') expect(commands()).not.toContain('native_capture_start')
+  })
+
+  it.each(['denied', 'audio', 'missing'])('never retries after %s', async reason => {
+    if (reason === 'missing') {
+      h.state.settings.selectedMic = 'web-id'
+      vi.mocked(startCapture).mockRejectedValueOnce(new Error('NotFoundError'))
+    } else {
+      start = async () => {
+        if (reason === 'audio') level()
+        throw new Error(reason === 'audio' ? 'failed' : 'NotAllowedError')
+      }
+    }
+    await begin()
+    expect(startCapture).toHaveBeenCalledTimes(reason === 'missing' ? 1 : 0)
+    expect(orch.getState()).toBe('idle')
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+  })
 })
 
 describe('RecorderOrchestrator 计时等第一帧再开始', () => {

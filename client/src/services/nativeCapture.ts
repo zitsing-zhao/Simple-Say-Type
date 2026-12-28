@@ -1,4 +1,4 @@
-// macOS 原生录音的前端封装（Rust 侧见 src-tauri/src/commands/native_capture.rs）。
+// macOS PCM capture and Windows direct local streaming (commands/native_capture.rs).
 //
 // 为什么 macOS 不再用 getUserMedia（issue #106）：WKWebView 只要判定页面不可见就把麦克风采集挂起，
 // 主窗最小化到 Dock、⌘H 隐藏时按热键，悬浮窗弹出来了麦克风却迟迟不开。改成 Rust 直接从 CoreAudio
@@ -51,6 +51,7 @@ export function toCaptureError(raw: unknown): Error {
   const error = new Error(text)
   const match = /^(NotFoundError|NotAllowedError)\b/.exec(text)
   error.name = match ? match[1] : 'NativeCaptureError'
+  if (raw instanceof Error && raw.name === 'NotAllowedError') error.name = raw.name
   return error
 }
 
@@ -91,7 +92,14 @@ export interface NativeCaptureHandle {
 /** 不会再有数据了：设备没了 / 设备换了采样率（设备还在，重开就行）/ 数据断了两秒。 */
 export type NativeLostReason = 'disconnected' | 'invalidated' | 'stalled'
 
-type ChannelMessage = ArrayBuffer | { type: string; message?: string; reason?: string }
+export interface NativeLevel {
+  type: 'level'
+  samples: number
+  rms: number
+  finishedSpeaking: boolean
+}
+
+type ChannelMessage = ArrayBuffer | NativeLevel | { type: 'error' | 'lost' | 'end'; message?: string; reason?: string }
 
 /** 收到音频后多久给 Rust 回一次信。那边太久收不到就当页面没了、关掉麦克风（见 CaptureWatch）。 */
 const ACK_INTERVAL_MS = 1000
@@ -101,19 +109,22 @@ const END_WAIT_MS = 1500
 
 /**
  * 打开一路麦克风。`deviceUid` 为空 = 系统默认。
- * `onPcm` 收到 16 kHz Int16 PCM（每块 30 ms），开流命令返回之前就可能开始收到；
- * `onStreamError` 是流运行中的错误，只用来记日志；`onLost` 才是「这一路没了」，最多调一次，主动关掉之后不调。
+ * The sink receives PCM on macOS and only level metadata for direct streaming.
+ * Both can arrive before the start command resolves. Direct mode also observes
+ * loss and errors during drain, so a failed recording cannot be pasted.
  */
 export async function openNativeCapture(
   deviceUid: string | undefined,
-  onPcm: (pcm: Int16Array) => void,
+  sink: ((pcm: Int16Array) => void) | { streamSessionId: number; onLevel(level: NativeLevel): void },
   onStreamError?: (message: string) => void,
   onLost?: (reason: NativeLostReason) => void,
 ): Promise<NativeCaptureHandle> {
   let closed = false
+  const direct = typeof sink === 'function' ? null : sink
   let lost = false
   let sessionId = 0
   let lastAckAt = -Infinity
+  let pendingAck = false
   // 跟着音频走，不用定时器：窗口最小化时网页定时器可能被放慢，正常的录音会被误关
   const acknowledge = () => {
     const now = performance.now()
@@ -126,14 +137,24 @@ export async function openNativeCapture(
   const channel = new Channel<ChannelMessage>()
   channel.onmessage = (message) => {
     if (message instanceof ArrayBuffer) {
+      if (typeof sink !== 'function') {
+        onStreamError?.('Unexpected PCM in direct mode')
+        return
+      }
       acknowledge()
-      if (message.byteLength >= 2) onPcm(new Int16Array(message, 0, message.byteLength >> 1))
+      if (message.byteLength >= 2) sink(new Int16Array(message, 0, message.byteLength >> 1))
       return
     }
     if (message && typeof message === 'object') {
-      if (message.type === 'end') resolveEnded()
-      else if (message.type === 'error' && !closed) onStreamError?.(String(message.message ?? ''))
-      else if (message.type === 'lost' && !closed && !lost) {
+      if (message.type === 'level' && direct) {
+        if (!sessionId) pendingAck = true
+        acknowledge()
+        direct.onLevel(message)
+      } else if (message.type === 'end') {
+        resolveEnded()
+        if (direct && !closed && !lost) onStreamError?.('Unexpected end of capture')
+      } else if (message.type === 'error' && (!closed || direct)) onStreamError?.(String(message.message ?? ''))
+      else if (message.type === 'lost' && (!closed || direct) && !lost) {
         lost = true
         onLost?.(message.reason as NativeLostReason)
       }
@@ -143,12 +164,15 @@ export async function openNativeCapture(
   try {
     info = await invoke<NativeCaptureInfo>('native_capture_start', {
       deviceUid: deviceUid?.trim() || null,
+      ...(direct && { streamSessionId: direct.streamSessionId }),
       onEvent: channel,
     })
   } catch (error) {
+    if (direct) channel.onmessage = () => { }
     throw toCaptureError(error)
   }
   sessionId = info.sessionId
+  if (pendingAck) acknowledge()
   let stopping: Promise<NativeCaptureStats | null> | null = null
   const stop = () => {
     if (!stopping) {
@@ -157,6 +181,7 @@ export async function openNativeCapture(
         const stats = await invoke<NativeCaptureStats | null>('native_capture_stop', { sessionId: info.sessionId })
         // Rust 返回前已经把剩下的音频和 end 都发出去了；等 end 到达，保证调用方接着发 stop 时音频是全的
         if (stats) await Promise.race([ended, new Promise<void>((resolve) => setTimeout(resolve, END_WAIT_MS))])
+        if (direct) channel.onmessage = () => { }
         return stats
       })()
     }

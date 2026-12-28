@@ -1,7 +1,8 @@
 import * as bridge from '../bridge'
 import { matchRealEndpoint, startCapture, stopCapture, type ActiveMicrophoneInfo } from '../audio'
 import { TrailingQuiet } from './trailingQuiet'
-import { migrateSelectedMicToNative } from '../nativeCapture'
+import { canCaptureDirect, isWindowsWebView, tryDirectCapture, type DirectCapture } from './windowsDirect'
+import { migrateSelectedMicToNative, type NativeLevel } from '../nativeCapture'
 import { isVirtualLabel, rememberWorkingMic, resolveMicPlan, type CaptureEndpoint, type MicPlan } from '../micRouting'
 import { getProvider, MID_SESSION_DISCONNECT_ERROR, type TranscriptionProvider, type TranscriptionCallbacks, type FinalResult } from '../transcription'
 import { resolveAiPolicy, serverShouldPolish, type AiConfigSnapshot } from '../transcription/aiPolicy'
@@ -50,7 +51,7 @@ import {
   normalizeCustomThemeActive,
   normalizeCustomThemes,
 } from '../hotwords/model'
-import { createWaveformBarState, computeBarsFromPCM, resetWaveformBarState } from '../waveform'
+import { createWaveformBarState, computeBarsFromLevel, computeBarsFromPCM, resetWaveformBarState } from '../waveform'
 import { elapsedSecFromPerf } from '../timeModel'
 import {
   captureActiveInsertionTarget,
@@ -205,6 +206,9 @@ export class RecorderOrchestrator {
   /** Not private: flow tests set it to 0 so they do not wait in real time. */
   captureTailMs = CAPTURE_TAIL_MS
   private readonly trailingQuiet = new TrailingQuiet()
+  private directCapture: DirectCapture | null = null
+  private canceledDuringOpen = false
+  private stoppingRunId = 0
   /** 本次录音的运行期数据（模块 6）。字段的复位时机与原来逐字段写时完全一致。 */
   private readonly run = new RunState()
   private onStateChange: ((s: RecorderState) => void) | null = null
@@ -573,7 +577,9 @@ export class RecorderOrchestrator {
       if (mode === 'cancel_recording') {
         // Esc 可能在录音 stop 已发起、事件尚在 dispatcher 队列时到达；若此时已进入
         // 可逆 processing，沿用同一 run token 取消，避免用户明明按了却被竞态吞掉。
-        if (this.state === 'processing' && this.run.processingCancelable) {
+        if (this.startRecordingLock && this.isRunCurrent(token)) {
+          this.canceledDuringOpen = true
+        } else if (this.state === 'processing' && this.run.processingCancelable) {
           this.cancelProcessing(token)
         } else {
           void this.cancelRecording(token)
@@ -771,13 +777,14 @@ export class RecorderOrchestrator {
   }
 
   cleanup() {
+    this.finishRun(this.activeRunId)
     this.clearListeningStartWait()
     this.clearProcessingTimeout()
     this.micLevel.clearAutoCancelTimer()
     this.micLevel.invalidateProbes()
     this.overlayService.dispose()
     stopInsertionTargetTracking()
-    void stopCapture().catch(() => { })
+    void this.stopCurrentCapture().catch(() => { })
     this.provider.disconnect()
   }
 
@@ -1116,6 +1123,28 @@ export class RecorderOrchestrator {
     this.scheduleSystemMuteIfEnabled()
   }
 
+  private onCaptureBlock(runId: number, block: Int16Array | NativeLevel) {
+    if (!this.isRunCurrent(runId)) return
+    const samples = block instanceof Int16Array ? block.length : block.samples
+    if (!samples) return
+    if (!this.run.audioSentSamples) this.profile?.mark('firstPcm')
+    this.run.audioSentSamples += samples
+    // Start the ticker (and ready chime) before publishing any listening bars.
+    if (this.listeningStartRunId === runId) this.beginListening(runId, 'first_pcm')
+    if (this.listeningRunId === runId) {
+      const options = { barCount: this.overlayService.getBarCount(), minHeight: 3, maxHeight: 18 }
+      this.overlayService.pushListeningBars(block instanceof Int16Array
+        ? computeBarsFromPCM(block, this.overlayWaveState, options)
+        : computeBarsFromLevel(block.rms, this.overlayWaveState, options))
+    }
+    if (block instanceof Int16Array) {
+      this.trailingQuiet.push(block)
+      this.micLevel.onFrame(block)
+    } else {
+      this.micLevel.onLevel(samples, block.rms)
+    }
+  }
+
   private clearListeningStartWait() {
     this.listeningStartRunId = 0
     if (this.listeningStartTimerId) {
@@ -1136,6 +1165,7 @@ export class RecorderOrchestrator {
   }
 
   private resetToIdle(options?: ResetToIdleOptions) {
+    this.directCapture = null
     addRuntimeEvent('info', 'recorder', 'Reset to idle', {
       fromState: this.state,
       keepOverlay: Boolean(options?.keepOverlay),
@@ -1225,7 +1255,7 @@ export class RecorderOrchestrator {
     if (showCanceled) this.overlayService.showCanceled()
 
     try {
-      await stopCapture()
+      await this.stopCurrentCapture()
     } catch (error) {
       addRuntimeEvent('warn', 'recorder', 'Failed to stop capture while canceling', { error: String(error) })
     } finally {
@@ -1510,7 +1540,7 @@ export class RecorderOrchestrator {
         const failedWhileRecording = this.state === 'recording'
         if (failedWhileRecording) {
           this.overlayService.stopListeningTicker()
-          void stopCapture().catch(() => { })
+          void this.stopCurrentCapture().catch(() => { })
           this.restoreSystemMuteIfNeeded()
           this.transition('processing')
         }
@@ -1855,6 +1885,7 @@ export class RecorderOrchestrator {
     this.run.intent = intent
     this.activeFallbackToken = 0
     this.startRecordingLock = true
+    this.canceledDuringOpen = false
     this.discardAfterStart = false
     this.run.pendingStopWhileStarting = false
     this.run.micLost = false
@@ -2152,6 +2183,12 @@ export class RecorderOrchestrator {
 
     try {
 
+      const provider = this.provider
+      const directCandidate = provider.mode === 'local' && intent === 'dictate' && !textContext?.selectedText
+        && !!provider.nativeStreamSession && canCaptureDirect(this.settings)
+      const current = () => this.isRunCurrent(runId) && this.provider === provider
+        && !this.canceledDuringOpen && !(directCandidate && this.discardAfterStart)
+      if (directCandidate) void bridge.setEscapeActionMode('cancel_recording', runId).catch(() => { })
       const openCapture = (deviceId: string) => startCapture(
         deviceId || undefined,
         (buffer) => {
@@ -2163,29 +2200,10 @@ export class RecorderOrchestrator {
             })
           }
           this.run.recordedChunks.push(buffer.slice(0))
-          this.provider.sendAudio(buffer)
+          provider.sendAudio(buffer)
         },
         undefined,
-        (pcmFrame) => {
-          if (!this.isRunCurrent(runId)) return
-          if (pcmFrame.length > 0 && !this.run.audioSentSamples) this.profile?.mark('firstPcm')
-          this.run.audioSentSamples += pcmFrame.length
-          this.trailingQuiet.push(pcmFrame)
-          // 先开始计时再推波形：pushListeningBars 发的是 listening 状态，抢在前面会跳过提示音
-          if (pcmFrame.length > 0 && this.listeningStartRunId === runId) this.beginListening(runId, 'first_pcm')
-          // 计时开始前不推波形：建连期间就到的帧会把悬浮窗切成 listening，
-          // 用户看到波形就开口，而此时提示音没响、识别端还没 start，说的话送不出去。
-          if (this.listeningRunId === runId) {
-            const bars = computeBarsFromPCM(pcmFrame, this.overlayWaveState, {
-              barCount: this.overlayService.getBarCount(),
-              minHeight: 3,
-              maxHeight: 18,
-            })
-            this.overlayService.pushListeningBars(bars)
-          }
-
-          this.micLevel.onFrame(pcmFrame)
-        },
+        frame => this.onCaptureBlock(runId, frame),
         this.settings.noiseSuppression,
         (reason) => this.handleMicLost(runId, reason),
       )
@@ -2193,8 +2211,27 @@ export class RecorderOrchestrator {
       // 先决定打开哪个麦克风（系统默认被换成虚拟声卡时改用真实麦克风，见 micRouting.ts），
       // 再开流。整段和 WebSocket 连接并行，不拖慢启动。
       this.activeMic = null
-      const captureTask = (async () => {
-        const { plan, endpoints } = await resolveMicPlan(this.settings.micId)
+      const routing = resolveMicPlan(this.settings.micId)
+      const capture = async () => {
+        const { plan, endpoints } = await routing
+        if (!current()) throw new Error('Recording superseded')
+        if (directCandidate && plan.reason === 'default') {
+          const sessionId = await provider.nativeStreamSession!(runId)
+          if (!current()) throw new Error('Recording superseded')
+          if (sessionId && canCaptureDirect(this.settings)) {
+            const direct = await tryDirectCapture(
+              provider, sessionId, current,
+              level => this.onCaptureBlock(runId, level),
+              reason => this.handleMicLost(runId, reason),
+            )
+            if (direct) {
+              this.directCapture = direct
+              addRuntimeEvent('info', 'audio', 'Windows native capture feeding local stream')
+              return { result: direct.microphone, plan, endpoints, selectedMicUnavailable: false }
+            }
+          }
+          if (!current()) throw new Error('Recording superseded')
+        }
         let finalPlan: MicPlan = plan
         let selectedMicUnavailable = false
         let result: Awaited<ReturnType<typeof openCapture>>
@@ -2205,7 +2242,10 @@ export class RecorderOrchestrator {
           // 按 deviceId exact 开流会报 OverconstrainedError / NotFoundError。以前这里直接判启动失败，
           // 用户每按一次都失败，只能去设置里改回系统默认（2026-12-18 本机日志连着三次）。
           // 现在改用系统默认把这一次录完，并在悬浮窗说一句；设置不动，那个麦克风回来后照旧用它。
-          if (!plan.deviceId || !isMissingMicError(error) || !this.isRunCurrent(runId)) throw error
+          if (isWindowsWebView() && (plan.reason === 'explicit' || (error as Error)?.name === 'NotAllowedError')) {
+            throw new Error('Selected microphone unavailable')
+          }
+          if (!plan.deviceId || !isMissingMicError(error) || !current()) throw error
           addRuntimeEvent('warn', 'recorder', 'Selected microphone unavailable; using the system default', {
             requestedDeviceId: plan.deviceId,
             error: String(error),
@@ -2224,16 +2264,14 @@ export class RecorderOrchestrator {
           }
         }
         return { result, plan: finalPlan, endpoints, selectedMicUnavailable }
-      })()
+      }
 
       // 并行执行 WebSocket 连接和麦克风采集，减少等待时间
-      const [, captureTaskResult, selectionAiConfig] = await Promise.all([
-        this.provider.connect(this.buildProviderCallbacks()),
-        captureTask,
+      const [, earlyCapture, selectionAiConfig] = await Promise.all([
+        provider.connect(this.buildProviderCallbacks()),
+        directCandidate ? null : capture(),
         selectionAiConfigPromise,
       ])
-      const { result: captureResult, plan: micPlan, endpoints: micEndpoints, selectedMicUnavailable } = captureTaskResult
-      if (this.isRunCurrent(runId)) this.activeMic = this.describeActiveMic(captureResult, micEndpoints)
       // 连接已经回了 ready，现在知道服务器有没有 AI。要在 resolveCaptureReady 之前改：
       // 停止录音会等它，然后按冻结的配置判路由。
       const translateOnServer = intent === 'translate' && this.run.currentAiConfig != null && translateUsesServerAi({
@@ -2246,11 +2284,7 @@ export class RecorderOrchestrator {
         const { selectionAiOverride: _drop, ...rest } = this.run.currentAiConfig
         this.run.currentAiConfig = rest
       }
-      resolveCaptureReady!()
-      if (!this.isRunCurrent(runId)) {
-        await stopCapture().catch(() => { })
-        return
-      }
+      if (!current()) throw new Error('Recording superseded')
 
       // 冻结的 AI 配置要带上 selectionAiOverride：停止录音时 aiPolicy 靠它判成本机整理，
       // 服务器模式下才会让服务端只做识别。
@@ -2278,15 +2312,22 @@ export class RecorderOrchestrator {
 
       // Both WebSocket and mic are ready — send start command
       this.profile?.mark('providerStart')
-      const started = this.provider.start(startOpts)
+      const started = provider.start(startOpts)
       if (!started) {
         throw new Error('sendStart failed')
       }
+      // Only direct capture needs a live stream ID before opening the microphone.
+      const { result: captureResult, plan: micPlan, endpoints: micEndpoints, selectedMicUnavailable } =
+        earlyCapture ?? await capture()
+      resolveCaptureReady!()
+      if (!current()) throw new Error('Recording superseded')
+      this.activeMic = this.describeActiveMic(captureResult, micEndpoints)
       addRuntimeEvent('info', 'recorder', 'Start sent; audio capture beginning')
 
       // Audio capture is now active — transition to recording state and show audio bars
       this.run.recordStartPerf = performance.now()
       if (!this.transition('recording')) {
+        await this.stopCurrentCapture().catch(() => { })
         this.startRecordingLock = false
         this.provider.cancel()
         this.finishRun(runId)
@@ -2379,17 +2420,21 @@ export class RecorderOrchestrator {
       // 否则会把新一代重置掉、还弹一条「启动失败」。
       if (!this.isRunCurrent(runId)) {
         addRuntimeEvent('info', 'recorder', 'Start failed for a stale run; ignored', { runId, error: String(error) })
-        await stopCapture().catch(() => { })
+        if (!this.activeRunId) await this.stopCurrentCapture().catch(() => { })
         return
       }
-      this.startRecordingLock = false
       this.run.pendingStopWhileStarting = false
       // 录音启动失败也要恢复系统输出，避免系统一直静音
       this.restoreSystemMuteIfNeeded()
-      addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
-      try { await stopCapture() } catch { /* ignore */ }
+      try { await this.stopCurrentCapture() } catch { /* ignore */ }
       this.finishRun(runId)
       this.provider.cancel()
+      if (this.canceledDuringOpen || this.discardAfterStart) {
+        if (this.canceledDuringOpen) this.overlayService.showCanceled()
+        this.resetToIdle({ keepOverlay: this.canceledDuringOpen })
+        return
+      }
+      addRuntimeEvent('error', 'recorder', 'Failed to start recording', { error: String(error) })
       // 在悬浮窗显示错误信息，让用户知道发生了什么
       const errMsg = String(error)
       if (errMsg.includes('麦克风') || errMsg.includes('microphone') || errMsg.includes('audio')) { // i18n-allow: 匹配底层中文错误串
@@ -2414,6 +2459,12 @@ export class RecorderOrchestrator {
     else this.run.pendingStopWhileStarting = true
   }
 
+  private async stopCurrentCapture() {
+    if (this.directCapture) return this.directCapture.handle.stop()
+    await stopCapture()
+    return null
+  }
+
   private async stopRecording() {
     if (this.state !== 'recording') {
       addRuntimeEvent('info', 'recorder', 'Ignored stop-recording request', { state: this.state })
@@ -2421,6 +2472,9 @@ export class RecorderOrchestrator {
     }
 
     const runId = this.activeRunId
+    if (this.stoppingRunId === runId) return
+    this.stoppingRunId = runId
+    const direct = this.directCapture
     this.profile?.mark('stop')
     this.micLevel.clearAutoCancelTimer()
 
@@ -2443,10 +2497,12 @@ export class RecorderOrchestrator {
     // The last syllable is often still being spoken, or still in the audio buffers, when the key is
     // pressed. Esc still cancels during this wait: the check after stopCapture catches it.
     // Not needed when the speaker was already silent, which is usual when tapping to finish.
-    const tail = this.captureTailMs > 0 && !this.run.micLost && !this.trailingQuiet.finishedSpeaking
+    const tail = this.captureTailMs > 0 && !this.run.micLost && !(direct ?? this.trailingQuiet).finishedSpeaking
     if (tail) await new Promise<void>((resolve) => setTimeout(resolve, this.captureTailMs))
 
-    try { await stopCapture() } catch (error) {
+    if (this.state !== 'recording' || !this.isRunCurrent(runId)) return
+    let stats
+    try { stats = await this.stopCurrentCapture() } catch (error) {
       addRuntimeEvent('error', 'recorder', 'Failed to stop audio capture', { error: String(error) })
     }
     // stopCapture 等待期间用户可能按 Esc 使 run 失效；此时绝不能继续 provider.stop。
@@ -2454,6 +2510,19 @@ export class RecorderOrchestrator {
 
     // 采集已停止，恢复系统输出到静音前的状态
     this.restoreSystemMuteIfNeeded()
+
+    if (direct) {
+      if (this.run.micLost || direct.provider !== this.provider ||
+          !stats || stats.errors.length || !Number.isSafeInteger(stats.outputSamples)
+          || stats.outputSamples < 0) {
+        direct.provider.cancel()
+        this.finishRun(runId)
+        this.overlayService.showError(t('recorder.microphoneUnavailable'))
+        this.resetToIdle({ keepOverlay: true })
+        return
+      }
+      this.run.audioSentSamples = stats.outputSamples
+    }
 
     const audioDur = this.getAudioDurationSec()
     const pttHoldMs = elapsedSecFromPerf(this.run.recordStartPerf) * 1000
@@ -2518,6 +2587,7 @@ export class RecorderOrchestrator {
 
     this.profile?.mark('providerStop')
     const stopAccepted = this.provider.stop({
+      ...(direct && { nativeStream: { sessionId: direct.streamSessionId, outputSamples: this.run.audioSentSamples } }),
       pttHoldMs,
       disableAi: serverShouldPolish(aiPolicy) ? undefined : true,
       aiPolicy,

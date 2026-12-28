@@ -70,10 +70,14 @@ export abstract class BufferedProvider implements TranscriptionProvider {
   }
 
   stop(_opts?: StopOptions): boolean {
+    return this.stopSession()
+  }
+
+  protected stopSession(processDirect?: (runId: number) => Promise<void>): boolean {
     if (!this.sessionActive) return false
     const runId = this.activeRunId
     this.sessionActive = false
-    void this.runProcessAudio(runId)
+    void this.runProcessAudio(runId, processDirect)
     return true
   }
 
@@ -105,9 +109,14 @@ export abstract class BufferedProvider implements TranscriptionProvider {
 
   // ─── 内部逻辑 ───
 
-  private async runProcessAudio(runId: number): Promise<void> {
+  private async runProcessAudio(runId: number, processDirect?: (runId: number) => Promise<void>): Promise<void> {
     try {
       if (!this.isRunCurrent(runId)) return
+      if (processDirect) {
+        await processDirect(runId)
+        if (this.isRunCurrent(runId)) this.activeRunId = 0
+        return
+      }
       const totalBytes = this.pcmBuffers.reduce((sum, buf) => sum + buf.byteLength, 0)
       if (totalBytes === 0) {
         this.onRunSkipped(runId)

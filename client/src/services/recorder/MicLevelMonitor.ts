@@ -139,7 +139,12 @@ export class MicLevelMonitor {
     }
     const rms = Math.sqrt(sum / pcmFrame.length) / 32768
     const framePeak = framePeakRaw / 32768
+    this.onLevel(pcmFrame.length, rms, framePeak)
+  }
 
+  // Direct capture reports only RMS. It is a lower bound for peak amplitude
+  // and still distinguishes digital silence from nonzero input.
+  onLevel(samples: number, rms: number, framePeak = rms) {
     // Audio stats tracking
     this.statsTotalFrames++
     this.statsRmsSum += rms
@@ -148,7 +153,7 @@ export class MicLevelMonitor {
     if (rms < SILENCE_RMS_THRESHOLD) this.statsSilentFrames++
 
     // 两档提醒：静音（未检测到声音）/ 偏低（请靠近麦克风）
-    this.updateVolumeWarning(classifyMicLevel(rms, framePeak), pcmFrame.length)
+    this.updateVolumeWarning(classifyMicLevel(rms, framePeak), samples)
   }
 
   /** 随 stop 发给服务端、并写进日志的统计。没收到过帧时为 undefined。 */

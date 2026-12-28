@@ -104,6 +104,34 @@ describe('LocalProvider streaming', () => {
     expect(mocks.listeners).toHaveLength(0)
   })
 
+  it('uses the drained duration with no JS audio and honors the active session', async () => {
+    const { provider, onFinal, onPartialASR } = await connected(async () => ({ text: 'result', elapsed_ms: 20 }))
+    provider.start({ runId: 1 })
+    expect(await provider.nativeStreamSession(1)).toBe(7)
+    expect(await provider.nativeStreamSession(2)).toBeNull()
+    emitPartial(7, 'preview')
+    expect(onPartialASR).toHaveBeenCalledWith('preview')
+    expect(provider.stop({ nativeStream: { sessionId: 6, outputSamples: 16000 } })).toBe(false)
+    expect(provider.stop({ nativeStream: { sessionId: 7, outputSamples: 20000 } })).toBe(true)
+    emitPartial(7, 'stale')
+    await vi.waitFor(() => expect(onFinal).toHaveBeenCalledTimes(1))
+    expect(onPartialASR).toHaveBeenCalledTimes(1)
+    expect(onFinal.mock.calls[0][0]).toMatchObject({ asrText: 'result', durationSec: 1.25 })
+    expect(fedBytes()).toBe(0)
+    expect(mocks.transcribe).not.toHaveBeenCalled()
+  })
+
+  it('reports a direct finish failure without attempting batch recognition', async () => {
+    const { provider, onError, onFinal } = await connected(async () => { throw new Error('worker failed') })
+    provider.start({ runId: 1 })
+    await provider.nativeStreamSession(1)
+    provider.stop({ nativeStream: { sessionId: 7, outputSamples: 16000 } })
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1))
+    expect(mocks.transcribe).not.toHaveBeenCalled()
+    expect(onFinal).not.toHaveBeenCalled()
+    expect(mocks.listeners).toHaveLength(0)
+  })
+
   it('recognizes the full recording when the streaming session fails at finish', async () => {
     const { provider, onFinal, onError } = await connected(async () => { throw new Error('worker panicked') })
     await recordOnce(provider, onFinal, onError)
