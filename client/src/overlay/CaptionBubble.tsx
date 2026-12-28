@@ -38,19 +38,15 @@ export function CaptionBubble({ live, text, maxWidth = CAPTION_MAX_WIDTH_PX }: {
   return (
     <div
       ref={boxRef}
-      className="overlay-caption-enter pointer-events-none relative flex flex-col rounded-xl px-3.5 py-2"
+      className="simple-overlay-caption overlay-caption-enter pointer-events-none relative flex flex-col"
       style={{
-        background: 'var(--overlay-bg)',
-        color: 'var(--overlay-text)',
-        boxShadow: 'var(--overlay-shadow)',
-        backdropFilter: 'blur(12px)',
         maxWidth: `min(${maxWidth}px, calc(100vw - 24px))`,
         opacity: live ? 1 : 0,
         transition: reduceMotion ? undefined : `opacity ${CAPTION_FADE_OUT_MS}ms ease-out`,
       }}
     >
       <div
-        className="relative overflow-hidden text-left text-sm leading-6"
+        className="relative overflow-hidden text-left text-sm leading-6 [overflow-wrap:anywhere]"
         style={{
           color: hasText ? 'var(--overlay-text)' : 'var(--overlay-text-muted)',
           maxHeight: CAPTION_MAX_HEIGHT_PX,
@@ -85,7 +81,7 @@ export function CaptionBubble({ live, text, maxWidth = CAPTION_MAX_WIDTH_PX }: {
             <span
               className="ml-0.5 inline-block h-[1em] w-[1.5px] rounded-full align-middle"
               style={{
-                backgroundColor: 'rgba(243, 244, 246, 0.85)',
+                backgroundColor: 'var(--overlay-signal)',
                 animation: reduceMotion ? undefined : 'caret-blink 1.1s ease-in-out infinite',
               }}
             />
