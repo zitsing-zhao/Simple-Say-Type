@@ -54,7 +54,8 @@ const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
  * 返回 null，由调用方记一条错误后停掉检查。
  */
 function readCurrentVersion(): string | null {
-  const value = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : null
+  // A beta suffix (0.3.0-beta.1) is not part of the comparison.
+  const value = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__.replace(/-.*$/, '') : null
   return value && /^\d+(\.\d+)*$/.test(value) ? value : null
 }
 
