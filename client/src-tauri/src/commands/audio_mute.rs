@@ -332,7 +332,7 @@ unsafe fn endpoint_id(device: &windows::Win32::Media::Audio::IMMDevice) -> Optio
 }
 
 #[cfg(windows)]
-unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
+unsafe fn query_capture_endpoints() -> Result<Vec<(String, CaptureEndpoint)>, String> {
     use windows::core::GUID;
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eConsole, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -354,7 +354,7 @@ unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
     let co_init_result = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     let need_co_uninit = co_init_result.is_ok();
 
-    let result = (|| -> Result<Vec<CaptureEndpoint>, String> {
+    let result = (|| -> Result<Vec<(String, CaptureEndpoint)>, String> {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| format!("CoCreateInstance MMDeviceEnumerator: {}", e))?;
@@ -381,13 +381,14 @@ unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
             let enumerator_name =
                 get_device_string_property(&device, &PKEY_DEVICE_ENUMERATOR_NAME).unwrap_or_default();
             let id = endpoint_id(&device);
-            endpoints.push(CaptureEndpoint {
+            let endpoint = CaptureEndpoint {
                 name,
                 is_virtual: is_virtual_enumerator(&enumerator_name),
                 enumerator: enumerator_name,
                 is_default: id.is_some() && id == default_console,
                 is_default_communications: id.is_some() && id == default_comms,
-            });
+            };
+            endpoints.push((id.unwrap_or_default(), endpoint));
         }
         Ok(endpoints)
     })();
@@ -399,6 +400,13 @@ unsafe fn query_capture_endpoints() -> Result<Vec<CaptureEndpoint>, String> {
     result
 }
 
+/// The active recording endpoints with their WASAPI endpoint IDs (empty if Windows gave none).
+/// Only reads properties: no endpoint is opened.
+#[cfg(windows)]
+pub(crate) fn capture_endpoints_with_ids() -> Result<Vec<(String, CaptureEndpoint)>, String> {
+    unsafe { query_capture_endpoints() }
+}
+
 /// 列出启用中的录音端点，标出哪个是系统默认、哪个是虚拟设备。
 /// 失败或其他平台一律返回空表：前端拿到空表就照旧跟随系统默认，不做任何替换。
 #[tauri::command]
@@ -406,7 +414,7 @@ pub fn list_capture_endpoints() -> Vec<CaptureEndpoint> {
     #[cfg(windows)]
     unsafe {
         match query_capture_endpoints() {
-            Ok(endpoints) => endpoints,
+            Ok(endpoints) => endpoints.into_iter().map(|(_, endpoint)| endpoint).collect(),
             Err(e) => {
                 crate::commands::system::write_log_line(&format!(
                     "[RUST] [audio_devices] list_capture_endpoints failed: {}",

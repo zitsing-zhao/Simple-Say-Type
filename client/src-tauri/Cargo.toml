@@ -89,6 +89,10 @@ cpal = "0.18"
 rubato = "5"
 
 [target.'cfg(windows)'.dependencies]
+# 原生录音：WASAPI 采集（和 macOS 共用 commands/native_capture.rs 里的流水线），不经过 WebView2。
+cpal = "0.18"
+# 设备采样率 → 16 kHz，带抗混叠滤波。
+rubato = "5"
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Globalization",
