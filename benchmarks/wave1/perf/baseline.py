@@ -11,17 +11,32 @@ import time
 import psutil
 
 
-def busy(runner_pid=None):
-    builds = {"cargo", "rustc", "cl", "link", "cmake", "ninja", "msbuild", "esbuild",
+def msbuild_cpu():
+    # MSBuild keeps worker processes around after the native build finishes.
+    times = {}
+    for p in psutil.process_iter(["name"]):
+        if (p.info["name"] or "").lower() == "msbuild.exe":
+            try:
+                times[p.pid] = sum(p.cpu_times()[:2])
+            except psutil.NoSuchProcess:
+                pass
+    return times
+
+
+def busy(idle_nodes, runner_pid=None):
+    if any(idle_nodes.get(pid) != cpu for pid, cpu in msbuild_cpu().items()):
+        return True
+    builds = {"cargo", "rustc", "cl", "link", "cmake", "ninja", "esbuild",
               "clang", "clang-cl", "lld-link", "tinyasr-runner", "sensevoice-runner"}
     return any(p.info["pid"] != runner_pid and (p.info["name"] or "").lower().removesuffix(".exe") in builds
                for p in psutil.process_iter(["name", "pid"]))
 
 
-def trial(work, mode, manifest, directory):
+def trial(work, mode, manifest, directory, runner=None):
     for _ in range(20):
+        idle_nodes = msbuild_cpu()
         load = psutil.cpu_percent(3)
-        if load < 12 and not busy():
+        if load < 12 and not busy(idle_nodes):
             break
     else:
         raise SystemExit("No idle window")
@@ -29,13 +44,13 @@ def trial(work, mode, manifest, directory):
     env = dict(SST_BENCH_MODELS=str(work / "models"), SAYIT_ASR_THREADS="4",
                LOCALAPPDATA=str(directory), APPDATA=str(directory), USERPROFILE=str(directory),
                TEMP=str(directory), TMP=str(directory), SystemRoot=os.environ["SystemRoot"])
-    args = [work / "sv/release/sensevoice-runner.exe", mode, "--manifest", manifest, "--out", output]
+    args = [runner or work / "sv/release/sensevoice-runner.exe", mode, "--manifest", manifest, "--out", output]
     samples = []
     with subprocess.Popen(args, cwd=directory, env=env, stderr=subprocess.DEVNULL) as child:
         proc = psutil.Process(child.pid)
         psutil.cpu_percent()
         while child.poll() is None:
-            if busy(child.pid):
+            if busy(idle_nodes, child.pid):
                 child.terminate()
                 raise SystemExit("Competing build or benchmark, discard batch")
             try:
