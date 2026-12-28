@@ -394,7 +394,7 @@ export class OverlayService {
   showThinking(
     elapsedSec: number,
     token = 0,
-    options: { ai?: boolean; note?: 'translate' | 'ask' } = {},
+    options: { ai?: boolean; note?: 'translate' | 'ask' | 'edit' } = {},
   ) {
     this.currentState = 'thinking'
     // PTT Lab 也复用 thinking 动画，但没有真实录音代次；token=0 时只显示，绝不吞全局 Esc。

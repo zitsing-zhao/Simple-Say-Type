@@ -80,7 +80,7 @@ describe('classifyMicLevel', () => {
 
   it('任何非零输入即使极小也判为 low', () => {
     expect(classifyMicLevel(Number.MIN_VALUE, Number.MIN_VALUE)).toBe('low')
-    expect(classifyMicLevel(0.004, 0.05)).toBe('low')
+    expect(classifyMicLevel(0.001, 0.01)).toBe('low')
     expect(classifyMicLevel(MIC_LOW_RMS_THRESHOLD - 0.0001, 1 / 32768)).toBe('low')
   })
 

@@ -32,8 +32,8 @@ export const VOICE_ACTION_KEYS = {
   askUseSelection: 'ask.useSelection',
 } as const
 
-/** 这次录音要做什么。dictate = 原来的口述输入。 */
-export type VoiceIntent = 'dictate' | 'translate' | 'ask'
+/** 这次录音要做什么。dictate = 原来的口述输入；edit = 用说的改选中的文字（必须先选中）。 */
+export type VoiceIntent = 'dictate' | 'edit' | 'translate' | 'ask'
 
 /** auto = 模型自带搜索优先，不支持时用 DeepSeek 搜索接口；external = 只用搜索接口；off = 不联网 */
 export type AskSearchMode = 'auto' | 'external' | 'off'

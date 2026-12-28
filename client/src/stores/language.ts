@@ -58,7 +58,8 @@ export async function initLanguage(): Promise<Locale> {
 export async function initLocaleDefaults(locale: Locale): Promise<void> {
   const defaults: Record<string, string> = {
     'localAsr.downloadSource': locale === 'en' ? 'HuggingFace' : 'HuggingFace Mirror',
-    'cloudAi.provider': locale === 'en' ? 'openrouter' : 'deepseek',
+    // Same first choice everywhere; it must be one of the providers in services/polish.
+    'cloudAi.provider': 'groq',
     'ai.builtinPromptLanguage': locale === 'en' ? 'en' : 'zh-CN',
   }
   await Promise.all(Object.entries(defaults).map(async ([key, value]) => {

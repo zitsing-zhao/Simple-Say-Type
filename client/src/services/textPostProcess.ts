@@ -392,7 +392,8 @@ export const APPLIES_WITH_AI: Record<keyof TextPostProcessOptions, boolean> = {
 const STORAGE_KEY = 'textPostProcess'
 
 export const DEFAULT_POST_PROCESS: TextPostProcessOptions = {
-  autoSegment: true,
+  // Off: it adds blank lines to raw text, and a line break can submit in terminals.
+  autoSegment: false,
   normalizeNumbers: true,
   stripTrailingPunctuation: false,
   punctuationToSpace: false,

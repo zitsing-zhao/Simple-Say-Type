@@ -25,6 +25,8 @@ export interface ProbeResult {
   focusClass?: string
   controlType?: string
   automationId?: string
+  elementId?: string
+  isPassword?: boolean
   isValuePatternAvailable?: boolean
   isKeyboardFocusable?: boolean
   isEnabled?: boolean
@@ -63,6 +65,11 @@ export class PasteService {
         probe?.hwnd,
         probe?.focusHwnd,
         restoreClipboard,
+        probe && {
+          elementId: probe.elementId,
+          controlType: probe.controlType,
+          windowClass: probe.windowClass,
+        },
       )
       if (!result) return { ok: false, reason: 'no_result' }
       return result as PasteResult

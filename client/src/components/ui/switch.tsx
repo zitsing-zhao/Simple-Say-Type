@@ -33,23 +33,22 @@ export function Switch({ checked, onChange, label, labelledBy, disabled, classNa
       onClick={onChange}
       disabled={disabled}
       style={hidden ? { visibility: 'hidden' } : undefined}
-      className={cn('inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-50', className)}
+      className={cn('inline-flex items-center gap-2 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50', className)}
     >
       <span
         className={cn(
           'relative shrink-0 rounded-full',
           !noAnimation && 'transition-colors',
           sm ? 'h-4 w-7' : 'h-5 w-9',
-          // 关着时原来是 bg-muted：在白色面板上和底色几乎一样，看不出这里有个开关（2026-12 截图）。
-          // 用 muted-foreground 的淡色，深浅主题都能看出轨道。
-          checked ? 'bg-primary' : 'bg-muted-foreground/25',
+          checked ? 'bg-primary' : 'bg-muted-foreground/25 dark:bg-muted-foreground/30',
         )}
       >
         <span
           className={cn(
-            'absolute left-0.5 top-0.5 rounded-full bg-card shadow',
+            'absolute left-0.5 top-0.5 rounded-full shadow-sm',
             !noAnimation && 'transition-transform',
             sm ? 'h-3 w-3' : 'h-4 w-4',
+            checked ? 'bg-primary-foreground' : 'bg-card dark:bg-foreground',
             checked && (sm ? 'translate-x-3' : 'translate-x-4'),
           )}
         />

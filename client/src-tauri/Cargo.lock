@@ -4088,50 +4088,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sayit"
-version = "0.3.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "cpal",
- "dirs 5.0.1",
- "env_logger",
- "flate2",
- "futures-util",
- "hostname",
- "libc",
- "log",
- "objc2",
- "objc2-foundation",
- "once_cell",
- "regex",
- "reqwest 0.12.28",
- "rubato",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "silero-vad-crs",
- "tauri",
- "tauri-build",
- "tauri-plugin-autostart",
- "tauri-plugin-dialog",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-shell",
- "tauri-plugin-single-instance",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "transcribe-cpp",
- "uuid",
- "webview2-com",
- "whoami",
- "windows 0.58.0",
- "windows-core 0.61.2",
- "zip",
-]
-
-[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4545,6 +4501,50 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "simple-say-type"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "cpal",
+ "dirs 5.0.1",
+ "env_logger",
+ "flate2",
+ "futures-util",
+ "hostname",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "once_cell",
+ "regex",
+ "reqwest 0.12.28",
+ "rubato",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "silero-vad-crs",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-autostart",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-shell",
+ "tauri-plugin-single-instance",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "transcribe-cpp",
+ "uuid",
+ "webview2-com",
+ "whoami",
+ "windows 0.58.0",
+ "windows-core 0.61.2",
+ "zip",
+]
 
 [[package]]
 name = "siphasher"

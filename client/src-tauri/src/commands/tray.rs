@@ -63,27 +63,23 @@ fn sync_ai_item(app: &AppHandle, enabled: bool) {
 /// 原生菜单的文字跟随界面语言设置（`ui.language`：auto 时跟系统）。
 /// 原生菜单不在网页里，前端的 i18n 管不到它，所以 Rust 自己判一次。
 fn ui_is_chinese(storage: &Storage) -> bool {
-    let setting = storage.get("ui.language", None);
-    match setting.as_str() {
-        Some("zh-CN") => true,
-        Some("en") => false,
-        _ => matches!(crate::locale::system_ui_lang(), crate::locale::Lang::ZhCn),
-    }
+    let _ = storage; // English-only interface, whatever Windows or an old setting says.
+    false
 }
 
 fn tray_labels(storage: &Storage) -> TrayLabels {
     let zh = ui_is_chinese(storage);
-    // mac 菜单的惯例是「退出 SayIt」；Windows 托盘菜单惯例只写「退出」，与原来的网页菜单一致。
+    // mac 菜单的惯例是「退出 Simple Say Type」；Windows 托盘菜单惯例只写「退出」，与原来的网页菜单一致。
     let quit = match (zh, cfg!(target_os = "macos")) {
-        (true, true) => "退出 SayIt",
+        (true, true) => "退出 Simple Say Type",
         (true, false) => "退出",
-        (false, true) => "Quit SayIt",
+        (false, true) => "Quit Simple Say Type",
         (false, false) => "Quit",
     };
     if zh {
-        TrayLabels { open: "打开 SayIt", ai_on: "AI 整理（已开启）", ai_off: "AI 整理（已关闭）", quit }
+        TrayLabels { open: "打开 Simple Say Type", ai_on: "AI 整理（已开启）", ai_off: "AI 整理（已关闭）", quit }
     } else {
-        TrayLabels { open: "Open SayIt", ai_on: "AI cleanup (on)", ai_off: "AI cleanup (off)", quit }
+        TrayLabels { open: "Open Simple Say Type", ai_on: "AI cleanup (on)", ai_off: "AI cleanup (off)", quit }
     }
 }
 
@@ -156,15 +152,15 @@ pub fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let quit = quit_builder.build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&open)
-        .item(&ai)
+        // Upstream's AI switch is left out: Raw / Light / Smart lives in the settings window.
         .separator()
         .item(&quit)
         .build()?;
     app.manage(TrayMenu { open_item: open, ai_item: ai, quit_item: quit });
 
-    let builder = TrayIconBuilder::with_id("sayit-tray")
+    let builder = TrayIconBuilder::with_id("simple-say-type-tray")
         .icon(tray_icon(app)?)
-        .tooltip("SayIt")
+        .tooltip("Simple Say Type")
         .menu(&menu)
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -234,7 +230,7 @@ fn build_macos_app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<taur
         .item(&PredefinedMenuItem::hide_others(app, Some(l("隐藏其他", "Hide Others")))?)
         .item(&PredefinedMenuItem::show_all(app, Some(l("全部显示", "Show All")))?)
         .separator()
-        .item(&PredefinedMenuItem::quit(app, Some(l("退出 SayIt", "Quit SayIt")))?)
+        .item(&PredefinedMenuItem::quit(app, Some(l("退出 Simple Say Type", "Quit Simple Say Type")))?)
         .build()?;
     let edit_menu = SubmenuBuilder::new(app, l("编辑", "Edit"))
         .item(&PredefinedMenuItem::undo(app, Some(l("撤销", "Undo")))?)

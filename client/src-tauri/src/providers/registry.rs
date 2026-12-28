@@ -12,14 +12,14 @@ use crate::error_protocol;
 /// 云端 AI 校对（Tauri command）
 #[tauri::command]
 pub async fn cloud_polish(request: CloudPolishRequest) -> Result<AiResult, String> {
-    let config = &request.ai_config;
+    let config = &crate::secrets::resolve(request.ai_config.clone())?;
     match config.provider.as_str() {
         // Groq 与智谱都是标准的 OpenAI 兼容 chat/completions，直接复用通用实现，
         // 不需要单独的文件（base_url 已带版本段 /v1、/v4，normalize_base_url 会原样保留）。
         //
         // ⚠️ 这个清单是白名单：前端 AI_PROVIDERS 里新增一家却漏了这里，用户会拿到
         // 「Unknown AI provider: xxx」，而那句话看不出问题在路由层。两处必须一起改。
-        "openai_compat" | "deepseek" | "doubao" | "qwen" | "mimo" | "groq" | "zhipu"
+        "openai_compat" | "openai" | "deepseek" | "doubao" | "qwen" | "mimo" | "groq" | "zhipu"
         | "openrouter" => {
             ai_openai_compat::polish(
                 &request.text,
@@ -52,7 +52,7 @@ pub async fn cloud_polish(request: CloudPolishRequest) -> Result<AiResult, Strin
 #[tauri::command]
 pub async fn ai_ask(request: ai_ask::AskRequest) -> Result<ai_ask::AskResult, String> {
     match request.ai_config.provider.as_str() {
-        "openai_compat" | "deepseek" | "doubao" | "qwen" | "mimo" | "groq" | "zhipu"
+        "openai_compat" | "openai" | "deepseek" | "doubao" | "qwen" | "mimo" | "groq" | "zhipu"
         | "openrouter" | "ollama" => ai_ask::ask(request).await,
         other => Err(error_protocol::encode(
             "connect_failed",
@@ -76,10 +76,11 @@ pub async fn test_ask_search(api_key: String) -> Result<usize, String> {
 /// 测试 AI 连接（Tauri command）
 #[tauri::command]
 pub async fn test_ai_connection(config: AiProviderConfig) -> Result<TestResult, String> {
+    let config = crate::secrets::resolve(config)?;
     match config.provider.as_str() {
         // 与 cloud_polish 的清单必须一致：只加一处会出现「测试通了但校对报未知供应商」
         // 或者反过来，两种都很难从错误信息看出是路由问题。
-        "openai_compat" | "deepseek" | "doubao" | "qwen" | "mimo" | "groq" | "zhipu"
+        "openai_compat" | "openai" | "deepseek" | "doubao" | "qwen" | "mimo" | "groq" | "zhipu"
         | "openrouter" => {
             Ok(ai_openai_compat::test_connection(&config).await)
         }

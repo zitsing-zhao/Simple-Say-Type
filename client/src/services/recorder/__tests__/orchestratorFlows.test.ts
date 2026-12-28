@@ -37,6 +37,8 @@ const h = vi.hoisted(() => {
   return { state, on }
 })
 
+const secrets = vi.hoisted(() => ({ hasApiKey: vi.fn(async () => true) }))
+vi.mock('../../secrets', () => secrets)
 vi.mock('../../bridge', () => {
   const fn = () => vi.fn(() => Promise.resolve(undefined))
   return {
@@ -68,6 +70,7 @@ vi.mock('../../bridge', () => {
     onHandsFreeInterrupted: h.on('hands-free-interrupted'),
     onToggleTranslate: h.on('translate'),
     onToggleAsk: h.on('ask'),
+    onToggleEdit: h.on('edit'),
     onVoiceActionUp: h.on('voice-action-up'),
     onOverlayOpenLink: h.on('open-link'),
     onPTTTimeoutWarning: h.on('timeout-warning'),
@@ -232,6 +235,7 @@ let orch: RecorderOrchestrator
 
 async function startedOrchestrator() {
   orch = new RecorderOrchestrator()
+  orch.captureTailMs = 0
   await orch.init()
   await flush()
   return orch
@@ -1333,5 +1337,309 @@ describe('RecorderOrchestrator 语音翻译 / 随便问', () => {
     expect(next.length).toBeGreaterThan(0)
     expect(next.every((p) => p.modeLabel === '')).toBe(true)
     vi.mocked(invoke).mockReset().mockImplementation(async () => undefined)
+  })
+})
+
+describe('Simple Say Type: hold-to-talk and voice edit', () => {
+  const groq = {
+    'cloudAi.provider': 'groq', 'cloudAi.apiUrl': 'https://api.groq.com/openai/v1', 'cloudAi.model': 'm',
+  }
+  const context = (selectedText: string, app: object = {}, text: object = {}) => ({
+    appContext: {
+      processName: 'notepad.exe', windowTitle: 'Untitled', reason: 'test', hwnd: '100',
+      ...(selectedText && { textContext: { source: 'uia', textBefore: '', selectedText, textAfter: '', selectionTruncated: false, ...text } }),
+      ...app,
+    },
+    probe: h.state.probe,
+  }) as never
+  const events = () => vi.mocked(addRuntimeEvent).mock.calls
+  const refusalReason = () => (events().filter((c) => c[2] === 'Recording refused').pop()?.[3] as { reason?: string } | undefined)?.reason
+  const pasted = () => vi.mocked(bridge.pasteText).mock.calls.map((c) => c[0])
+  const cardReason = () => vi.mocked(bridge.presentOverlay).mock.calls
+    .map((c) => c[0] as Record<string, unknown>).filter((p) => p.fallbackReason).pop()?.fallbackReason
+
+  beforeEach(() => {
+    vi.mocked(addRuntimeEvent).mockClear()
+    vi.mocked(startCapture).mockClear()
+    h.state.settings = { ...groq, polishStyle: 'smart', aiEnabled: true }
+    secrets.hasApiKey.mockReset().mockResolvedValue(true)
+  })
+
+  /** Voice edit waits 300 ms before its second look for a selection. */
+  const lookAgain = () => new Promise((resolve) => setTimeout(resolve, 350))
+
+  /** Hold the edit key on `start`, speak, let go; `atPaste` is what the re-check before replacing sees. */
+  const edit = async (start: unknown, atPaste?: unknown | Error, result: object = {}) => {
+    vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce(start as never)
+    const found = (start as { appContext: { textContext?: unknown; isPassword?: boolean } }).appContext
+    if (!found.textContext && !found.isPassword) vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce(start as never)
+    await startedOrchestrator()
+    emit('edit')
+    if (!found.textContext && !found.isPassword) await lookAgain()
+    await flush()
+    if (orch.getState() !== 'recording') return
+    feedAudio(1)
+    emit('voice-action-up', { event: 'toggle-edit', heldMs: 1000 })
+    await flush()
+    if (atPaste instanceof Error) vi.mocked(bridge.getRecordingContext).mockRejectedValueOnce(atPaste)
+    else if (atPaste) vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce(atPaste as never)
+    provider.callbacks!.onFinal({ ...finalResult('make it formal'), llmText: 'Good morning', contextApplied: true, ...result })
+    await flush(80)
+  }
+
+  it('edit: replaces the selection once when it is unchanged', async () => {
+    const around = { textBefore: 'private before', textAfter: 'private after' }
+    await edit(context('hey', {}, around), context('hey', {}, around))
+    expect(pasted()).toEqual(['Good morning'])
+    const options = provider.start.mock.calls[0][0] as Record<string, unknown>
+    expect(options.textContext).toMatchObject({ selectedText: 'hey', textBefore: '', textAfter: '' })
+    expect(String(options.systemPrompt)).toContain('You edit a piece of text')
+    expect(options.aiTimeoutFixed).toBeUndefined()
+  })
+
+  it('edit: looks twice, because a fresh browser reports no selection the first time', async () => {
+    vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce(context(''))
+    vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce(context('hey'))
+    await startedOrchestrator()
+    emit('edit')
+    await lookAgain()
+    await flush()
+    expect(orch.getState()).toBe('recording')
+  })
+
+  it('edit: works when dictation is set to raw', async () => {
+    h.state.settings.polishStyle = 'raw'
+    await edit(context('hey'), context('hey'))
+    expect(provider.start.mock.calls[0][0]).toMatchObject({ disableAi: false })
+    expect(pasted()).toEqual(['Good morning'])
+  })
+
+  it.each([
+    ['the selection changed', context('something else')],
+    ['another window is in front', context('hey', { hwnd: '200' })],
+    ['the selection can no longer be read', context('')],
+    ['the re-check fails', new Error('timed out')],
+  ])('edit: leaves the text alone when %s', async (_name, atPaste) => {
+    await edit(context('hey'), atPaste)
+    expect(pasted()).toEqual([])
+    expect(cardReason()).toBe('selection_moved')
+  })
+
+  it('edit: leaves the text alone when the AI call failed', async () => {
+    await edit(context('hey'), undefined, { llmText: 'hey', contextApplied: false })
+    expect(pasted()).toEqual([])
+    expect(cardReason()).toBe('selection_failed')
+  })
+
+  it.each([
+    ['nothing is selected', context(''), {}, 'no_selection'],
+    ['the selection is too long', context('hey', {}, { selectionTruncated: true }), {}, 'selection_too_long'],
+    ['the selection holds a picture', context('hey\uFFFC'), {}, 'selection_has_objects'],
+    ['it is a password field', context('', { isPassword: true }), {}, 'password_field'],
+  ])('edit: does not open the microphone when %s', async (_name, start, settings, reason) => {
+    Object.assign(h.state.settings, settings)
+    await edit(start)
+    expect(refusalReason()).toBe(reason)
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
+  })
+
+  it('edit: does not open the microphone without a saved key', async () => {
+    secrets.hasApiKey.mockResolvedValue(false)
+    await edit(context('hey'))
+    expect(refusalReason()).toBe('no_ai')
+    expect(startCapture).not.toHaveBeenCalled()
+  })
+
+  it('a refused start does not block the next recording', async () => {
+    await edit(context(''))
+    expect(orch.getState()).toBe('idle')
+    await new Promise((resolve) => setTimeout(resolve, 550)) // toggle cooldown
+    emit('hands-free')
+    await flush()
+    expect(orch.getState()).toBe('recording')
+  })
+
+  it('dictation: refuses password fields', async () => {
+    vi.mocked(bridge.getRecordingContext).mockResolvedValueOnce(context('', { isPassword: true }))
+    await startedOrchestrator()
+    emit('hands-free')
+    await flush()
+    expect(refusalReason()).toBe('password_field')
+    expect(startCapture).not.toHaveBeenCalled()
+  })
+
+  it('dictation: smart by default, hard 2 s limit, one paste with the original field attached', async () => {
+    h.state.probe = { ...h.state.probe, elementId: '42.7', controlType: 'Edit', windowClass: 'Notepad' }
+    await startedOrchestrator()
+    emit('hands-free')
+    await flush()
+    feedAudio(2)
+    emit('hands-free-up', { heldMs: 2000 })
+    await flush()
+    const options = provider.start.mock.calls[0][0] as Record<string, unknown>
+    expect(options).toMatchObject({ aiTimeoutMs: 2000, aiTimeoutFixed: true })
+    expect(options.polish).toEqual({ style: 'smart', context: 'neutral', vocabulary: [] })
+    expect(options.textContext ?? null).toBeNull()
+    provider.callbacks!.onFinal(finalResult('hello'))
+    provider.callbacks!.onFinal(finalResult('hello'))
+    await flush(60)
+    expect(pasted()).toEqual(['hello'])
+    expect(vi.mocked(bridge.pasteText).mock.calls[0][4]).toEqual({ elementId: '42.7', controlType: 'Edit', windowClass: 'Notepad' })
+  })
+
+  it('dictation: focus moved before the paste, so the text goes to a card and nothing is lost', async () => {
+    h.state.pasteResult = { ok: false, reason: 'focus_changed' }
+    await startedOrchestrator()
+    emit('hands-free')
+    await flush()
+    feedAudio(2)
+    emit('hands-free-up', { heldMs: 2000 })
+    await flush()
+    provider.callbacks!.onFinal(finalResult('hello'))
+    await flush(60)
+    expect(cardReason()).toBe('focus_changed')
+    expect(vi.mocked(bridge.presentOverlay).mock.calls.some((c) => (c[0] as Record<string, unknown>).fallbackText === 'hello')).toBe(true)
+  })
+
+  it('dictation: raw makes no AI call but still carries the vocabulary', async () => {
+    h.state.settings.polishStyle = 'raw'
+    h.state.settings.vocabulary = [{ id: '1', term: 'Tauri', aliases: ['tory'], match: 'always' }]
+    await startedOrchestrator()
+    emit('hands-free')
+    await flush()
+    expect(provider.start.mock.calls[0][0]).toMatchObject({ disableAi: true, polish: { style: 'raw' } })
+  })
+
+  /** Right Ctrl reports chord: true, so a second press only finishes when it is let go. */
+  const ctrlDown = () => emit('hands-free', { vk: 0xA3, chord: true })
+  const ctrlUp = (heldMs: number) => emit('hands-free-up', { vk: 0xA3, heldMs })
+  const cooldown = () => new Promise((resolve) => setTimeout(resolve, 550))
+
+  it('tap to start, tap again to finish, one insertion', async () => {
+    await startedOrchestrator()
+    ctrlDown()
+    await flush()
+    ctrlUp(90)
+    await flush()
+    expect(orch.getState()).toBe('recording')
+    feedAudio(2)
+    await cooldown()
+    ctrlDown()
+    await flush()
+    expect(orch.getState()).toBe('recording')
+    ctrlUp(90)
+    await flush()
+    expect(orch.getState()).toBe('processing')
+    provider.callbacks!.onFinal(finalResult('hello'))
+    await flush(60)
+    expect(pasted()).toEqual(['hello'])
+    expect(provider.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('a bounced second press right after the start does not end the recording', async () => {
+    await startedOrchestrator()
+    ctrlDown()
+    ctrlUp(40)
+    ctrlDown()
+    ctrlUp(40)
+    await flush()
+    expect(orch.getState()).toBe('recording')
+    expect(startCapture).toHaveBeenCalledTimes(1)
+  })
+
+  it('Right Ctrl + C does not dictate: the recording that just started is dropped', async () => {
+    await startedOrchestrator()
+    ctrlDown()
+    await flush()
+    emit('hands-free-interrupted', { heldMs: 80 })
+    ctrlUp(150)
+    await flush()
+    expect(orch.getState()).toBe('idle')
+    expect(provider.stop).not.toHaveBeenCalled()
+    expect(pasted()).toEqual([])
+  })
+
+  it('Right Ctrl + C while dictating neither stops nor cancels it', async () => {
+    await startedOrchestrator()
+    ctrlDown()
+    await flush()
+    ctrlUp(90)
+    feedAudio(2)
+    await cooldown()
+    ctrlDown()
+    emit('hands-free-interrupted', { heldMs: 80 })
+    ctrlUp(150)
+    await flush()
+    expect(orch.getState()).toBe('recording')
+  })
+
+  it('hold only: a short tap is discarded', async () => {
+    h.state.settings.tapToToggle = false
+    await startedOrchestrator()
+    emit('hands-free')
+    await flush()
+    expect(orch.getState()).toBe('recording')
+    feedAudio(0.2)
+    emit('hands-free-up', { heldMs: 120 })
+    await flush()
+    expect(orch.getState()).toBe('idle')
+    expect(provider.stop).not.toHaveBeenCalled()
+    expect(pasted()).toEqual([])
+  })
+})
+
+describe('capture tail after the stop key', () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  async function recordingWithTail() {
+    await startedOrchestrator()
+    orch.captureTailMs = 60
+    emit('ptt-down')
+    await flush()
+    feedAudio(2)
+    emit('ptt-up')
+    await flush()
+  }
+
+  it('keeps sending audio for a moment, then stops once', async () => {
+    await recordingWithTail()
+    expect(provider.stop).not.toHaveBeenCalled()
+    const sent = provider.sendAudio.mock.calls.length
+    feedAudio(0.05)
+    expect(provider.sendAudio.mock.calls.length).toBeGreaterThan(sent)
+    await wait(90)
+    await flush()
+    expect(provider.stop).toHaveBeenCalledTimes(1)
+    expect(orch.getState()).toBe('processing')
+  })
+
+  it('Esc during the tail still cancels and nothing is inserted', async () => {
+    await recordingWithTail()
+    emit('escape', { mode: 'cancel_recording', token: 1 })
+    await wait(90)
+    await flush()
+    expect(provider.stop).not.toHaveBeenCalled()
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
+  })
+
+  it('a second stop during the tail does not stop or insert twice', async () => {
+    await recordingWithTail()
+    emit('ptt-up')
+    loseMicrophone()
+    await wait(90)
+    await flush()
+    expect(provider.stop).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not wait when the microphone is gone', async () => {
+    await startedOrchestrator()
+    orch.captureTailMs = 5000
+    emit('ptt-down')
+    await flush()
+    feedAudio(2)
+    loseMicrophone()
+    await flush()
+    expect(orch.getState()).toBe('processing')
   })
 })

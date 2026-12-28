@@ -8,6 +8,7 @@ import { useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
 import { useT } from '@/i18n/useT'
 import { cn } from '@/lib/utils'
+import { inputClass } from './input'
 
 interface PasswordInputProps {
   /** 必填：与外部 <label htmlFor> 配对，读屏才能念出这个框叫什么 */
@@ -43,19 +44,14 @@ export function PasswordInput({
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && onSubmit) onSubmit() }}
         placeholder={placeholder}
-        // 右内边距由组件自己兜住，**不能交给调用方**：眼睛按钮是绝对定位的，占掉右侧
-        // 8~26px；调用方给的 inputClass 只有 px-3（右 12px），密钥文字会压在图标下面。
-        // 四个调用点传的是各自定义、字符串却一模一样的 inputClass，靠调用方补等于四处都要记得。
-        // pr-9 = 36px，给按钮 26px 再留 10px 间隙。twMerge 会丢掉调用方自带的 pr-*，
-        // 而 px-* 由 Tailwind 输出顺序（px 在 pr 之前）让 pr-9 胜出。
-        className={cn(className, 'pr-9')}
+        className={cn(inputClass(className), 'pr-9')}
       />
       <button
         type="button"
         onClick={() => setVisible(!visible)}
         aria-label={t(visible ? 'ui.hidePassword' : 'ui.showPassword', { label })}
         aria-pressed={visible}
-        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+        className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {visible ? <EyeOff className="h-3.5 w-3.5" aria-hidden /> : <Eye className="h-3.5 w-3.5" aria-hidden />}
       </button>

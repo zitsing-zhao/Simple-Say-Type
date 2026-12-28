@@ -11,6 +11,10 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("shortcutPTTCombo", r#""Alt+Q""#),
     ("shortcutHandsFree", concat!("\"", crate::default_shortcut_hands_free!(), "\"")),
     ("shortcutToggleAi", r#""""#),
+    // Rust reads these three directly, before the frontend has written anything.
+    ("shortcutEdit", r#""ControlLeft+MetaLeft""#),
+    ("workMode", r#""local""#),
+    ("localAsr.accelerator", r#""cpu""#),
     ("autoLaunch", "true"),
     ("selectedMic", r#""""#),
     ("hotwords", "[]"),
@@ -235,6 +239,23 @@ impl Storage {
             params![key, json_str, now],
         )?;
         Ok(())
+    }
+
+    /// Remove settings that held a secret, and rewrite the file so no old copy stays in free pages
+    /// or in the write-ahead log.
+    pub fn erase_secrets(&self, keys: &[&str]) -> SqlResult<()> {
+        let db = self.conn();
+        for key in keys {
+            db.execute("DELETE FROM app_settings WHERE key = ?1", params![key])?;
+        }
+        db.execute_batch(
+            "PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+    }
+
+    #[cfg(test)]
+    pub fn open_for_test(path: &std::path::Path) -> Self {
+        Self::new(path.to_path_buf()).expect("open test database")
     }
 
     pub fn delete(&self, key: &str) -> SqlResult<()> {
@@ -648,6 +669,8 @@ impl Storage {
 impl Storage {
     /// Migrate data from the Electron app's SQLite database (one-time).
     /// Looks for sayit.db in common Electron userData paths.
+    /// Upstream only: this app never reads another app's data, so nothing calls this.
+    #[allow(dead_code)]
     pub fn migrate_from_electron(&self) -> Result<(), String> {
         let db = self.conn();
 

@@ -55,7 +55,7 @@ describe('switching by app', () => {
     for (const [process, app, preset] of [['Weixin.exe', 'weixin', 'lib_chat'], ['workbuddy.exe', 'workbuddy', 'lib_ai_request'], ['DeepSeek Harness.exe', 'deepseek', 'lib_ai_request'], ['codex.exe', 'codex', 'lib_ai_request'], ['kiro.exe', 'kiro', 'lib_ai_request'], ['outlook.exe', 'outlook', 'lib_email'], ['winword.exe', 'word', 'lib_longform']]) {
       const resolved = route(process, on)
       expect([resolved.appId, resolved.preset.id]).toEqual([app, preset])
-      expect(resolved.systemPrompt).toContain(presetTemplateById(preset)!.text['zh-CN'].systemPrompt)
+      expect(resolved.systemPrompt).toContain(presetTemplateById(preset)!.text.en.systemPrompt)
     }
     expect(route('chrome.exe', on).preset.id).toBe('intent')
     // 只在清单里、没替用户决定放哪的，默认不启用

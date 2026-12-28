@@ -144,14 +144,27 @@ export function setCardHotkeys(actions: CardHotkeyAction[], token = 0) {
 
 // ─── Paste / Context ───
 
-export function pasteText(text: string, hwnd?: string, focusHwnd?: string, restoreClipboard?: boolean) {
+/** The field recording started in. Rust re-checks it right before pasting and refuses if it changed. */
+export interface ExpectedPasteTarget {
+  elementId?: string
+  controlType?: string
+  windowClass?: string
+}
+
+export function pasteText(
+  text: string,
+  hwnd?: string,
+  focusHwnd?: string,
+  restoreClipboard?: boolean,
+  expected?: ExpectedPasteTarget,
+) {
   return invoke<{
     ok: boolean
     strategy?: string
     reason?: string
     detail?: string
     attempts?: Array<{ strategy: string; ok: boolean; reason?: string; detail?: string }>
-  }>('paste_text', { text, hwnd: hwnd || null, focusHwnd: focusHwnd || null, restoreClipboard: restoreClipboard ?? false })
+  }>('paste_text', { text, hwnd: hwnd || null, focusHwnd: focusHwnd || null, restoreClipboard: restoreClipboard ?? false, expected: expected ?? null })
 }
 
 export function getProbeResult() {
@@ -617,6 +630,12 @@ export function onToggleHandsFree(cb: (data?: unknown) => void) {
 export function onToggleTranslate(cb: (data?: unknown) => void) {
   const unlisten = listen<unknown>('toggle-translate', (event) => cb(event.payload))
   return () => { unlisten.then((fn) => fn()) }
+}
+
+/** Voice edit of the selected text. */
+export function onToggleEdit(cb: (data?: unknown) => void) {
+  const unlisten = listen<unknown>('toggle-edit', (event) => cb(event.payload))
+  return () => { void unlisten.then((fn) => fn()) }
 }
 
 export function onToggleAsk(cb: (data?: unknown) => void) {

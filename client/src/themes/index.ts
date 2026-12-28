@@ -35,11 +35,10 @@ export function getCurrentThemeId(): string {
   return currentThemeId
 }
 
-/** 默认字体（与 index.css body 一致） */
-// mac：系统字体和苹方优先（否则装了 Office 的 Mac 会先命中微软雅黑）；Windows 保持原样。
+/** Default UI font stack: crisp Windows 11 Segoe UI Variable / Segoe UI with clean CJK fallback. */
 const DEFAULT_FONT_BODY = IS_MAC
-  ? '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif'
-  : '"Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif'
+  ? '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif'
+  : '"Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Microsoft YaHei UI", "Microsoft YaHei", sans-serif'
 
 /**
  * macOS：让系统画的部分和主题的深浅一致（只是渲染，不是新选项）。
@@ -103,7 +102,10 @@ export function applyTheme(id: string): string {
   }
   root.classList.add(`theme-${theme.id}`)
 
-  if (IS_MAC && isMainWindow()) syncMacAppearance(theme.isDark)
+  if (isMainWindow()) {
+    root.style.colorScheme = theme.isDark ? 'dark' : 'light'
+    if (IS_MAC) syncMacAppearance(theme.isDark)
+  }
 
   currentThemeId = theme.id
   return theme.id

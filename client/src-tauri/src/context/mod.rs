@@ -103,6 +103,10 @@ pub struct AppContext {
     pub control_type: String,
     #[serde(rename = "automationId")]
     pub automation_id: String,
+    /// UI Automation runtime id of the focused element. Compared again right before pasting so
+    /// text never lands in a different field than the one the user started in.
+    #[serde(rename = "elementId", skip_serializing_if = "String::is_empty")]
+    pub element_id: String,
     #[serde(rename = "isValuePatternAvailable")]
     pub is_value_pattern_available: bool,
     #[serde(rename = "isTextPatternAvailable")]
@@ -412,6 +416,8 @@ unsafe fn populate_uia_fields(ctx: &mut AppContext, include_text_context: bool) 
             }
         };
 
+        ctx.element_id = element_runtime_id(&focused);
+
         // ControlType (int → string name)
         let ct_val = focused.GetCurrentPropertyValue(UIA_ControlTypePropertyId);
         if let Ok(v) = ct_val {
@@ -515,6 +521,64 @@ unsafe fn populate_uia_fields(ctx: &mut AppContext, include_text_context: bool) 
     if need_co_uninit {
         CoUninitialize();
     }
+}
+
+/// UIA runtime id as text ("42.198.4"). Empty when the element does not report one.
+#[cfg(windows)]
+unsafe fn element_runtime_id(element: &windows::Win32::UI::Accessibility::IUIAutomationElement) -> String {
+    use windows::Win32::System::Ole::SafeArrayDestroy;
+    let Ok(array) = element.GetRuntimeId() else { return String::new() };
+    if array.is_null() {
+        return String::new();
+    }
+    let info = &*array;
+    let mut id = String::new();
+    if info.cDims == 1 && info.cbElements == 4 && !info.pvData.is_null() {
+        let len = (info.rgsabound[0].cElements as usize).min(32);
+        let parts = std::slice::from_raw_parts(info.pvData as *const i32, len);
+        id = parts.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".");
+    }
+    let _ = SafeArrayDestroy(array);
+    id
+}
+
+/// What the recording started on, checked again right before the paste.
+#[derive(Debug, Clone, Default)]
+pub struct ExpectedTarget {
+    pub hwnd: isize,
+    pub element_id: String,
+    pub control_type: String,
+    pub window_class: String,
+}
+
+/// Whether the element ids can be compared. Chromium builds its accessibility tree on the first
+/// query, so the first capture may report the page ("Document"/"Pane") and a later one the real
+/// field. There only a capture that already named an edit field is a reliable reference.
+fn element_ids_are_comparable(expected: &ExpectedTarget) -> bool {
+    !expected.element_id.is_empty()
+        && (expected.control_type == "Edit" || !expected.window_class.starts_with("Chrome_WidgetWin"))
+}
+
+/// Pure decision, separated so it can be tested. `None` = safe to paste.
+fn target_block_reason(expected: &ExpectedTarget, now: &AppContext) -> Option<&'static str> {
+    if now.hwnd != expected.hwnd.to_string() {
+        return Some("focus_changed");
+    }
+    if now.is_password {
+        return Some("password_field");
+    }
+    if element_ids_are_comparable(expected)
+        && !now.element_id.is_empty()
+        && now.element_id != expected.element_id
+    {
+        return Some("focus_changed");
+    }
+    None
+}
+
+/// Re-reads the foreground window and focused element. `None` = still the original target.
+pub fn check_target(expected: &ExpectedTarget) -> Option<&'static str> {
+    target_block_reason(expected, &capture_context("paste_guard"))
 }
 
 #[cfg(windows)]
@@ -1058,6 +1122,39 @@ mod tests {
     use super::*;
 
     /// 插字核实靠指纹前后不同。光标前多了字、焦点换到另一类读法，都必须算不同；什么都读不到返回 None。
+    #[test]
+    fn paste_guard_only_allows_the_original_target() {
+        let expected = ExpectedTarget {
+            hwnd: 100,
+            element_id: "42.7".into(),
+            control_type: "Edit".into(),
+            window_class: "Notepad".into(),
+        };
+        let now = |hwnd: &str, id: &str, password: bool| AppContext {
+            hwnd: hwnd.into(),
+            element_id: id.into(),
+            is_password: password,
+            ..Default::default()
+        };
+        assert_eq!(target_block_reason(&expected, &now("100", "42.7", false)), None);
+        assert_eq!(target_block_reason(&expected, &now("200", "42.7", false)), Some("focus_changed"));
+        assert_eq!(target_block_reason(&expected, &now("", "", false)), Some("focus_changed"));
+        assert_eq!(target_block_reason(&expected, &now("100", "42.8", false)), Some("focus_changed"));
+        assert_eq!(target_block_reason(&expected, &now("100", "42.7", true)), Some("password_field"));
+        // The element id is not always available; the window check still applies.
+        assert_eq!(target_block_reason(&expected, &now("100", "", false)), None);
+
+        // Chromium's first capture may name the page instead of the field: do not compare then.
+        let page = ExpectedTarget {
+            control_type: "Document".into(),
+            window_class: "Chrome_WidgetWin_1".into(),
+            ..expected.clone()
+        };
+        assert_eq!(target_block_reason(&page, &now("100", "42.8", false)), None);
+        let field = ExpectedTarget { control_type: "Edit".into(), ..page };
+        assert_eq!(target_block_reason(&field, &now("100", "42.8", false)), Some("focus_changed"));
+    }
+
     #[test]
     fn focus_text_fingerprint_tracks_inserted_text() {
         let ctx = |before: &str| TextContext {

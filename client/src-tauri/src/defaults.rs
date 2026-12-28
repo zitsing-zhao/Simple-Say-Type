@@ -5,10 +5,22 @@
 //! 两种语言没法共用一个常量，所以下面的测试直接读 defaults.ts 的源码对账：
 //! 任何一边改了、另一边没跟上，`cargo test` 就红。
 
+/// Folder under %LOCALAPPDATA% that holds settings, logs, models and WebView data.
+/// Must match `identifier` in tauri.conf.json (checked by a test below) and must never be
+/// `com.sayit.app`: SayIt can be installed and running on the same PC.
+///
+/// SST_TEST_APP_ID is read when compiling, never when running. An end-to-end test build sets it,
+/// together with the same `identifier`, to get its own data folder and Credential Manager names,
+/// so tests cannot reach the settings or API keys of an installed copy.
+pub const APP_DIR: &str = match option_env!("SST_TEST_APP_ID") {
+    Some(id) => id,
+    None => "com.simplesaytype.app",
+};
+
 // 两个快捷键默认值按平台不同，先用宏给出字面量：storage 的种子是 JSON 字面量，
 // `concat!` 只吃字面量，用不了下面的 const。
 //
-// Windows：免提 = 右 Alt。macOS：免提 = 右 ⌘（MetaRight）。
+// Windows：免提 = 右 Ctrl（右 Alt 是 SayIt 的默认键，两个应用会同时响应）。macOS：免提 = 右 ⌘（MetaRight）。
 // 前端对应 services/defaults.ts 的 DEFAULTS 与 MAC_DEFAULT_OVERRIDES，下面的测试会对账。
 //
 // 「按住说话」默认键是空串、两个平台一样，所以不需要按平台分的宏。0.2.6 下线、0.2.7 作为独立
@@ -23,7 +35,7 @@ macro_rules! default_shortcut_ptt {
 #[macro_export]
 macro_rules! default_shortcut_hands_free {
     () => {
-        "AltRight"
+        "ControlRight"
     };
 }
 #[cfg(target_os = "macos")]
@@ -108,6 +120,16 @@ mod tests {
         assert!(!SHORTCUT_PTT.contains("Shift"));
     }
 
+    /// The data folder is spelled out in Rust and in the Tauri config; both must be ours, not SayIt's.
+    #[test]
+    fn app_identity_is_isolated_from_sayit() {
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["identifier"], json!(APP_DIR));
+        assert_ne!(APP_DIR, "com.sayit.app");
+        assert_eq!(config["productName"], json!("Simple Say Type"));
+        assert_ne!(env!("CARGO_PKG_NAME"), "sayit");
+    }
+
     /// storage 的种子是 JSON 字面量，用不了常量，所以单独对一遍。
     #[test]
     fn storage_seed_matches_defaults() {
@@ -122,5 +144,8 @@ mod tests {
         assert_eq!(seed("shortcutHandsFree"), json!(SHORTCUT_HANDS_FREE));
         assert_eq!(seed("shortcutToggleAi"), json!(SHORTCUT_TOGGLE_AI));
         assert_eq!(seed("selectedMic"), ts_default("selectedMic"));
+        for key in ["shortcutEdit", "workMode", "localAsr.accelerator"] {
+            assert_eq!(seed(key), ts_default(key), "{key}");
+        }
     }
 }

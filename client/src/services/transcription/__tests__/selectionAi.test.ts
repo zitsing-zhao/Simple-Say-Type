@@ -4,7 +4,8 @@ import { loadSelectionAiConfig, CONTEXT_SELECTION_AI_PROFILE_KEY } from '../sele
 import { polishWithClientAi } from '../clientAiPolish'
 import { resolveAiPolicy } from '../aiPolicy'
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), invoke: vi.fn(), log: vi.fn() }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), invoke: vi.fn(), log: vi.fn(), hasApiKey: vi.fn() }))
+vi.mock('../../secrets', () => ({ hasApiKey: (...args: unknown[]) => mocks.hasApiKey(...args) }))
 vi.mock('../../store', () => ({ getSetting: (...args: unknown[]) => mocks.get(...args) }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => mocks.invoke(...args) }))
 vi.mock('../../debugLog', () => ({
@@ -36,6 +37,7 @@ function polish(selectionAiConfig: Awaited<ReturnType<typeof loadSelectionAiConf
 describe('selection-edit model execution', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.hasApiKey.mockResolvedValue(true)
     mocks.get.mockImplementation(async (key, fallback) => {
       if (key === CONTEXT_SELECTION_AI_PROFILE_KEY) return profile.id
       if (key === 'cloudAi.profiles') return [profile]
@@ -75,7 +77,7 @@ describe('selection-edit model execution', () => {
     expect(mocks.get.mock.calls.every(([key]) => key === 'textReplacements')).toBe(true)
     expect(mocks.invoke).toHaveBeenCalledWith('cloud_polish', {
       request: expect.objectContaining({
-        ai_config: { provider: profile.provider, api_url: profile.apiUrl, api_key: profile.apiKey, model: profile.model },
+        ai_config: { provider: profile.provider, api_url: profile.apiUrl, api_key: '', model: profile.model },
         text_context: context,
       }),
     })
@@ -90,6 +92,7 @@ describe('selection-edit model execution', () => {
   })
 
   it('does not call a service whose saved configuration is incomplete', async () => {
+    mocks.hasApiKey.mockResolvedValue(false)
     expect(await polish({ ...profile, apiKey: '' })).toMatchObject({
       llmText: context.selectedText, aiReason: 'config_incomplete',
     })

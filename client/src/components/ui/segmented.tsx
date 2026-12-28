@@ -63,8 +63,7 @@ export function Segmented<T extends string | number>({
       aria-labelledby={labelledBy}
       className={cn(
         'relative items-center',
-        // 圆角比按钮大一档（外 12、里 10）：用户 2026-12 觉得 8 / 6 的方块不够圆润
-        variant === 'track' ? 'inline-flex gap-0.5 rounded-xl bg-muted p-0.5' : 'flex flex-wrap gap-1',
+        variant === 'track' ? 'inline-flex gap-0.5 rounded-xl bg-muted p-0.5 dark:bg-background' : 'flex flex-wrap gap-1',
         className,
       )}
     >
@@ -73,7 +72,7 @@ export function Segmented<T extends string | number>({
         aria-hidden
         className={cn(
           'sliding-indicator',
-          variant === 'track' ? 'rounded-[10px] bg-background shadow-sm' : 'bg-foreground/[0.08]',
+          variant === 'track' ? 'rounded-[10px] bg-card shadow-sm dark:bg-muted' : 'bg-foreground/[0.08]',
           variant === 'plain' && (size === 'xs' ? 'rounded-lg' : 'rounded-[10px]'),
         )}
       />

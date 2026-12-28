@@ -18,6 +18,15 @@ pub struct PasteResult {
     pub uncertain: bool,
 }
 
+/// The field recording started in, as reported by the start-of-recording probe.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpectedPasteTarget {
+    pub element_id: Option<String>,
+    pub control_type: Option<String>,
+    pub window_class: Option<String>,
+}
+
 /// paste_text accepts optional pre-probed hwnd/focusHwnd from the frontend.
 /// When provided, it uses inject_text_to_hwnd which skips re-capturing context
 /// (avoids the stale-foreground-window problem after PTT release).
@@ -27,10 +36,39 @@ pub fn paste_text(
     hwnd: Option<String>,
     focus_hwnd: Option<String>,
     restore_clipboard: Option<bool>,
+    expected: Option<ExpectedPasteTarget>,
     app: AppHandle,
     window_state: State<WindowState>,
 ) -> Result<PasteResult, String> {
     let restore_clipboard = restore_clipboard.unwrap_or(false);
+
+    // Last check before anything irreversible: same window, same field, not a password box.
+    // The paste fallback below pulls the target window to the front, so without this the text
+    // would follow the user's old window even after they moved on to something else.
+    if let Some(expected) = expected {
+        let started = std::time::Instant::now();
+        let hwnd_val = hwnd.as_deref().and_then(|h| h.parse::<isize>().ok()).unwrap_or(0);
+        let blocked = crate::context::check_target(&crate::context::ExpectedTarget {
+            hwnd: hwnd_val,
+            element_id: expected.element_id.unwrap_or_default(),
+            control_type: expected.control_type.unwrap_or_default(),
+            window_class: expected.window_class.unwrap_or_default(),
+        });
+        write_log_line(&format!(
+            "[RUST] [paste] target check blocked={} elapsedMs={}",
+            blocked.unwrap_or("no"),
+            started.elapsed().as_millis()
+        ));
+        if let Some(reason) = blocked {
+            return Ok(PasteResult {
+                ok: false,
+                strategy: None,
+                reason: Some(reason.to_string()),
+                detail: None,
+                uncertain: false,
+            });
+        }
+    }
     let result = match hwnd.as_deref() {
         Some(h) if !h.is_empty() && h != "0" => {
             let target_val = h.parse::<isize>().unwrap_or(0);
@@ -144,6 +182,8 @@ fn probe_result_for_context(ctx: &AppContext, started_at: i64, completed_at: i64
         "focusClass": &ctx.focus_class,
         "controlType": &ctx.control_type,
         "automationId": &ctx.automation_id,
+        "elementId": &ctx.element_id,
+        "isPassword": ctx.is_password,
         "isValuePatternAvailable": ctx.is_value_pattern_available,
         "isTextPatternAvailable": ctx.is_text_pattern_available,
         "isTextPattern2Available": ctx.is_text_pattern2_available,

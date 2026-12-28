@@ -5,7 +5,8 @@ import path from 'path'
 import fs from 'fs'
 
 const host = process.env.TAURI_DEV_HOST
-const defaultServerUrl = process.env.SAYIT_DEFAULT_SERVER_URL || 'https://sayitapp.site'
+// Simple Say Type has no server mode. A reserved .invalid host means nothing can reach upstream's server by accident.
+const defaultServerUrl = process.env.SAYIT_DEFAULT_SERVER_URL || 'https://no-server.invalid'
 
 // 从 tauri.conf.json 读取版本号
 const tauriConf = JSON.parse(
@@ -57,7 +58,6 @@ export default defineConfig({
       input: {
         main: path.resolve(__dirname, 'index.html'),
         overlay: path.resolve(__dirname, 'overlay.html'),
-        updateNotification: path.resolve(__dirname, 'update-notification.html'),
       },
     },
   },

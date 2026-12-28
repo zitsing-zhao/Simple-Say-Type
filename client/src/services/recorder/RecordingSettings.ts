@@ -1,3 +1,4 @@
+import type { PolishStyle, VocabularyEntry } from '../polish/contract'
 import type { PromptPreset } from '../store'
 import { CONTEXT_SELECTION_EDIT_PROMPT } from '../contextAware'
 import type { AppPromptRule } from '../personalization/types'
@@ -34,6 +35,12 @@ export interface RecordingSettings {
   language: string
   /** 是否开启流式实时显示（识别过程中把中间结果实时显示在悬浮窗）。默认关闭。 */
   streamingDisplay: boolean
+  /** true = a short tap starts hands-free recording. false = strict hold-to-talk: a short tap is discarded. */
+  tapToToggle: boolean
+  /** How plain dictation is polished. null = upstream's prompt presets (only when nothing is stored). */
+  polishStyle: PolishStyle | null
+  /** Personal words and the ways recognition mishears them. */
+  vocabulary: VocabularyEntry[]
 }
 
 /** 第一次读回存储之前用的值。 */
@@ -54,5 +61,8 @@ export function defaultRecordingSettings(): RecordingSettings {
     injectHotwords: false,
     language: '',
     streamingDisplay: false,
+    tapToToggle: true,
+    polishStyle: null,
+    vocabulary: [],
   }
 }

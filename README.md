@@ -1,3 +1,34 @@
+# Simple Say Type
+
+A small Windows 10/11 dictation app, adapted from [SayIt](https://github.com/crosswk/SayIt) by crosswk and its contributors. It does two things:
+
+- **Dictate.** Tap Right Ctrl, speak, and tap again to finish. For something short, hold the key and let go when you are done. Captions float on screen while you speak, and the text is inserted once at your cursor. Esc cancels.
+- **Edit by voice.** Select text, hold Ctrl + Win, and say what to change. The text is replaced only if the same selection is still there.
+
+Speech is recognised on your own PC with SenseVoice Small, so dictation works offline.
+
+**Polish** is optional and needs your own API key:
+
+- **Raw** inserts the recognised words, with only your own always-on corrections applied. Nothing is sent.
+- **Light** fixes punctuation, fillers and obvious mistakes.
+- **Smart** (the default) also turns spoken phrasing into natural writing in your own voice. It adapts slightly to chat, email, coding or notes.
+
+It works with Groq (the default), OpenAI, OpenRouter, or another OpenAI-compatible address. Each dictation sends the text, the kind of writing (such as "chat") and any vocabulary entries that appear in it. Audio, window titles and surrounding text are never sent. If the answer takes longer than two seconds, fails or looks wrong, the text recognised on your PC is inserted instead. Editing by voice also uses this service: it sends the selected text and your spoken instruction.
+
+**Vocabulary** holds names and terms with the ways they get misheard. An entry is either always corrected on your PC, or left for the AI to decide from the sentence (for example "Cloud" or "Claude").
+
+API keys are kept in Windows Credential Manager, not in the app's settings, backups or logs.
+
+It uses its own name, app ID and data folder (`%LOCALAPPDATA%\com.simplesaytype.app`), and has no updater, so it can sit beside an installed SayIt.
+
+**Build:** Rust, Visual Studio C++ Build Tools with CMake, and Node.js; then `npm ci` and `npx tauri build` in `client`. The build is CPU-only.
+
+**License:** [AGPL-3.0](./LICENSE), the same as SayIt. The interaction is also inspired by [type4me](https://github.com/joewongjc/type4me).
+
+The original SayIt README follows. It describes upstream's features and downloads, many of which are not part of this app.
+
+---
+
 <div align="center">
 
 <img src="docs/images/readme/icon.png" width="80" height="80" alt="SayIt">

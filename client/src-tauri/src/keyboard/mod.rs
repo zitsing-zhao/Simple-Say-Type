@@ -652,6 +652,24 @@ const MODIFIER_VK_CODES: [u32; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0
 ///
 /// 鼠标键也排除：它们走的是鼠标钩子，而且 Alt+侧键不是任何系统快捷键 ——
 /// 放行反而会把浏览器的前进/后退导航漏给别的程序（见 pitfalls 第 6 条）。
+/// Ctrl used alone as a hotkey. Unlike the other single keys it is never swallowed: other programs
+/// must keep seeing it, or Right Ctrl + C would reach them as a plain "c" and overwrite the selection.
+/// A tap of Ctrl on its own does nothing in Windows, so letting it through is harmless.
+fn is_ctrl_hotkey(vk: u32) -> bool {
+    matches!(vk, 0xA2 | 0xA3)
+}
+
+/// Another key went down while a Ctrl hotkey was held: how long Ctrl had been down, or None when this
+/// is not a shortcut (Ctrl's own repeat, no Ctrl hotkey held, or already reported for this press).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ctrl_combo_held_ms(vk: u32, ctrl_down_since: Option<i64>, reported: &AtomicBool, now: i64) -> Option<i64> {
+    let since = ctrl_down_since?;
+    if is_ctrl_hotkey(vk) || reported.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    Some(hf_held_ms(since, now))
+}
+
 fn single_key_requires_bare_press(vk: u32) -> bool {
     !MODIFIER_VK_CODES.contains(&vk) && !is_mouse_vk(vk)
 }
@@ -949,6 +967,9 @@ struct HookSharedState {
     /// 这一次免提按下的首个 keydown 时间（repeat 不刷新）。松开时算出按了多久交给前端：
     /// 按住超过阈值就当「按住说话」，松开即停（issue #110）。判断放前端，这里只量时间。
     hf_press_started_ms: AtomicI64,
+    /// This press of a Ctrl hotkey was already reported as part of a shortcut (Right Ctrl + C).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ctrl_combo_reported: AtomicBool,
     /// VK codes for hands-free toggle key (empty = not using hook for hands-free)
     hf_vk_codes: Vec<u32>,
     /// 哪个功能设成了「Ctrl + Win」；都没设就是 None。
@@ -1025,6 +1046,19 @@ mod voice_key_tests {
             key_down: AtomicBool::new(false),
             last_down_ms: AtomicI64::new(0),
             press_started_ms: AtomicI64::new(0),
+        }
+    }
+
+    #[test]
+    fn ctrl_hotkey_used_in_a_shortcut_is_reported_once() {
+        let reported = AtomicBool::new(false);
+        assert_eq!(ctrl_combo_held_ms(0x43, None, &reported, 500), None, "Ctrl is not held");
+        assert_eq!(ctrl_combo_held_ms(0xA3, Some(100), &reported, 500), None, "Ctrl's own repeat");
+        assert_eq!(ctrl_combo_held_ms(0x43, Some(100), &reported, 180), Some(80), "Right Ctrl + C");
+        assert_eq!(ctrl_combo_held_ms(0x43, Some(100), &reported, 210), None, "C repeating");
+        assert!(is_ctrl_hotkey(0xA2) && is_ctrl_hotkey(0xA3));
+        for other in [0xA5, 0x77, 0x7C, 0x13, 0x05] {
+            assert!(!is_ctrl_hotkey(other), "{other:#x} is still swallowed");
         }
     }
 
@@ -1875,6 +1909,8 @@ fn spawn_dispatcher(
                         let _ = dispatch_state.app_handle.emit("toggle-hands-free", serde_json::json!({
                             "source": "rust_hook",
                             "vk": vk,
+                            // Like Ctrl + Win: finish on release, so Right Ctrl + C does not stop a recording
+                            "chord": is_ctrl_hotkey(vk),
                         }));
                     }
                     HookAction::HfRelease { vk, held_ms } => {
@@ -1973,6 +2009,7 @@ fn spawn_dispatcher(
                         let _ = dispatch_state.app_handle.emit(event, serde_json::json!({
                             "source": "rust_hook",
                             "vk": vk,
+                            "chord": is_ctrl_hotkey(vk),
                         }));
                     }
                     HookAction::VoiceRelease { event, vk, held_ms } => {
@@ -2076,6 +2113,7 @@ impl KeyboardHookManager {
             hf_key_down: AtomicBool::new(false),
             hf_last_down_ms: AtomicI64::new(0),
             hf_press_started_ms: AtomicI64::new(0),
+            ctrl_combo_reported: AtomicBool::new(false),
             hf_vk_codes,
             chord: chord_owner(hf_setting, &voice_action_settings(app))
                 .map(|event| ChordBinding { event, keys: Mutex::new(CtrlWinChord::default()) }),
@@ -2861,6 +2899,32 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
         HOOK_STATE.with(|s| {
             if let Some(state) = s.borrow().as_ref() {
+                // Right Ctrl + C and friends: the press that looked like our hotkey is a shortcut.
+                // Sent before the chord check below, so Right Ctrl + Win drops the dictation first.
+                if is_kdown {
+                    let since = if state.hf_key_down.load(Ordering::SeqCst)
+                        && state.hf_vk_codes.iter().any(|code| is_ctrl_hotkey(*code))
+                    {
+                        Some(state.hf_press_started_ms.load(Ordering::SeqCst))
+                    } else {
+                        state
+                            .voice_keys
+                            .iter()
+                            .find(|key| {
+                                key.key_down.load(Ordering::SeqCst)
+                                    && key.vk_codes.iter().any(|code| is_ctrl_hotkey(*code))
+                            })
+                            .map(|key| key.press_started_ms.load(Ordering::SeqCst))
+                    };
+                    if let Some(held_ms) = ctrl_combo_held_ms(vk, since, &state.ctrl_combo_reported, now_ms()) {
+                        HOOK_ACTION_TX.with(|tx| {
+                            if let Some(sender) = tx.borrow().as_ref() {
+                                let _ = sender.send(HookAction::ChordInterrupted { vk, held_ms });
+                            }
+                        });
+                    }
+                }
+
                 // 「Ctrl + Win」：只看不吞，下面别的热键照常判断
                 if let Some(chord) = &state.chord {
                     let event = chord
@@ -2908,7 +2972,13 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 // ⚠️ **只能用在 keydown 上。** keyup 一律照原样处理 —— 否则
                 // 「按 F4 开始录音 → 再按住 Alt → 松开 F4」会因为松开那一刻有修饰键
                 // 而跳过释放，录音就再也停不下来了（只能等 5 分钟硬截止）。
-                let modifiers_block_down = single_key_blocked_by_modifiers(vk, kb_flags);
+                let modifiers_block_down = if is_ctrl_hotkey(vk) {
+                    // Shift, Alt or Win already held: this Ctrl belongs to another shortcut.
+                    let held = held_modifiers();
+                    held.win || held.other
+                } else {
+                    single_key_blocked_by_modifiers(vk, kb_flags)
+                };
 
                 // ── 诊断：仅在「当前配置的 PTT/免提热键」被按下时记录 flags/scanCode ──
                 // 只记每个组合成员的首个 down，不把按住产生的 repeat 全部塞进无界队列；
@@ -3048,7 +3118,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     // 带修饰键按下时整条放行。不 begin_hf_press ⇒ hf_key_down 仍是 false
                     // ⇒ 下面的 end_hf_press 也返回 false，配对的 keyup 同样不吞。
                     if is_down && !modifiers_block_down {
-                        consumed = true; // 吞掉 keydown 防止系统处理
+                        consumed = !is_ctrl_hotkey(vk); // 吞掉 keydown 防止系统处理（Ctrl 除外）
                         let press = begin_hf_press_checked(
                             &state.hf_key_down,
                             &state.hf_last_down_ms,
@@ -3056,6 +3126,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         );
                         if press != HfPress::Repeat {
                             state.hf_press_started_ms.store(now_ms(), Ordering::SeqCst);
+                            state.ctrl_combo_reported.store(false, Ordering::SeqCst);
                             HOOK_ACTION_TX.with(|tx| {
                                 if let Some(sender) = tx.borrow().as_ref() {
                                     if press == HfPress::AfterMissedUp {
@@ -3078,7 +3149,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     if is_up {
                         // 吞掉与首个 down 配对的 up，避免向目标程序留下孤立的按键事件。
                         let paired = end_hf_press(&state.hf_key_down);
-                        if paired || is_alt_key {
+                        if (paired && !is_ctrl_hotkey(vk)) || is_alt_key {
                             consumed = true;
                         }
                         if paired {
@@ -3132,12 +3203,15 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     if let Some(key) = voice_key_for(state, vk) {
                         let mut action = None;
                         if is_kdown && !modifiers_block_down {
-                            consumed = true;
+                            consumed = !is_ctrl_hotkey(vk);
                             action = voice_key_press(key, vk, true);
+                            if action.is_some() {
+                                state.ctrl_combo_reported.store(false, Ordering::SeqCst);
+                            }
                         }
                         if is_kup {
                             action = voice_key_release(key, vk);
-                            if action.is_some() || is_alt_key {
+                            if (action.is_some() && !is_ctrl_hotkey(vk)) || is_alt_key {
                                 consumed = true;
                             }
                         }

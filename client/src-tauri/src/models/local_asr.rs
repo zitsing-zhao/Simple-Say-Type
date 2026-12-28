@@ -155,8 +155,9 @@ async fn transcribe_samples(
                 ),
             );
         }
-        let text = transcribe_chunks(&model_id, lang, &accel, &gpu, &samples, &chunks)
-            .map_err(|e| diag::fail("local/asr", "transcribe", e))?;
+        let text = transcribe_chunks(&model_id, lang, &accel, &gpu, &samples, &chunks);
+        gguf_asr::shrink_idle_session();
+        let text = text.map_err(|e| diag::fail("local/asr", "transcribe", e))?;
         let elapsed_ms = start.elapsed().as_millis() as u64;
         if text.trim().is_empty() {
             // VAD 认定有人声、模型却什么都没输出 —— 模型/量化档/加速器组合有问题的信号
@@ -412,6 +413,7 @@ mod tests {
     /// 走真实生产路径：base64 → i16→f32 → Silero VAD → GGUF 引擎。
     #[test]
     fn end_to_end_base64_to_text() {
+        let _model_guard = super::super::gguf_asr::test_model_lock();
         let model_id = "sensevoice-small-gguf";
         if !super::super::gguf_asr::model_is_downloaded(model_id) {
             eprintln!("skip: {model_id} 未下载");
@@ -449,6 +451,7 @@ mod tests {
     #[test]
     #[ignore]
     fn long_audio_is_chunked_and_transcribed_on_gpu() {
+        let _model_guard = super::super::gguf_asr::test_model_lock();
         let model_id = "qwen3-asr-1.7b-gguf";
         if !super::super::gguf_asr::model_is_downloaded(model_id) {
             eprintln!("skip: {model_id} 未下载");

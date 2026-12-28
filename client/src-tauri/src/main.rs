@@ -12,6 +12,7 @@ mod inject;
 mod providers;
 mod models;
 mod defaults;
+mod secrets;
 mod net_policy;
 mod path_guard;
 mod ipc_body;
@@ -66,7 +67,7 @@ fn cleanup_expired_audio(storage: &Storage) {
     let cutoff_ms = chrono::Utc::now().timestamp_millis() - retention_days * 24 * 60 * 60 * 1000;
     let audio_dir = dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.sayit.app")
+        .join(crate::defaults::APP_DIR)
         .join("audio");
 
     if !audio_dir.exists() {
@@ -114,7 +115,7 @@ fn cleanup_expired_logs(storage: &Storage) {
 
     let log_dir = dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.sayit.app")
+        .join(crate::defaults::APP_DIR)
         .join("logs");
 
     if !log_dir.exists() {
@@ -164,17 +165,17 @@ fn notify_storage_recovery(recovery: storage::StorageRecovery) {
             commands::system::write_log_line(&format!("[storage] recovered: running on an in-memory database error={}", error));
         }
     }
-    let zh = matches!(locale::system_ui_lang(), locale::Lang::ZhCn);
+    let zh = false; // English-only interface
     let text = match &recovery {
         storage::StorageRecovery::MovedAside { backup, .. } => if zh {
-            format!("SayIt 的本地数据文件损坏，无法读取。\n\n已用全新的数据启动，设置和历史记录暂时为空。\n原文件已保留在：\n{}\n\n如需找回，请把这个文件发给开发者。", backup.display())
+            format!("Simple Say Type 的本地数据文件损坏，无法读取。\n\n已用全新的数据启动，设置和历史记录暂时为空。\n原文件已保留在：\n{}", backup.display())
         } else {
-            format!("SayIt could not read its local data file because it is damaged.\n\nIt has started with fresh data, so settings and history are empty for now.\nThe original file was kept at:\n{}\n\nSend this file to the developer if you need it recovered.", backup.display())
+            format!("Simple Say Type could not read its local data file because it is damaged.\n\nIt has started with fresh data, so settings and history are empty for now.\nThe original file was kept at:\n{}", backup.display())
         },
         storage::StorageRecovery::InMemory { .. } => if zh {
-            "SayIt 无法创建本地数据文件（磁盘已满或没有写入权限）。\n\n本次可以正常使用，但设置和历史记录在退出后不会保存。".to_string()
+            "Simple Say Type 无法创建本地数据文件（磁盘已满或没有写入权限）。\n\n本次可以正常使用，但设置和历史记录在退出后不会保存。".to_string()
         } else {
-            "SayIt could not create its local data file (the disk may be full or not writable).\n\nYou can use it now, but settings and history will not be saved after you quit.".to_string()
+            "Simple Say Type could not create its local data file (the disk may be full or not writable).\n\nYou can use it now, but settings and history will not be saved after you quit.".to_string()
         },
     };
     #[cfg(target_os = "windows")]
@@ -182,7 +183,7 @@ fn notify_storage_recovery(recovery: storage::StorageRecovery) {
         use windows::core::HSTRING;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND};
         unsafe {
-            MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("SayIt"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+            MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Simple Say Type"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
         }
     });
     #[cfg(target_os = "macos")]
@@ -463,20 +464,20 @@ fn recreate_main_window(app: &tauri::AppHandle, launched_minimized: bool) {
 }
 
 fn notify_main_window_unavailable() {
-    let zh = matches!(locale::system_ui_lang(), locale::Lang::ZhCn);
+    let zh = false; // English-only interface
     // mac 上没有托盘、也不用右键：退出入口是屏幕顶部菜单栏里的 SayIt 图标
     let text = match (zh, cfg!(target_os = "macos")) {
-        (true, false) => "SayIt 的主界面没能启动，语音输入暂时不可用。\n\n请从托盘图标右键退出 SayIt，再重新打开。如果反复出现，请在设置里提交诊断。",
-        (false, false) => "SayIt's main window failed to start, so voice input is unavailable for now.\n\nPlease quit SayIt from the tray icon and open it again. If this keeps happening, send a diagnostics report from Settings.",
-        (true, true) => "SayIt 的主界面没能启动，语音输入暂时不可用。\n\n请点屏幕顶部菜单栏里的 SayIt 图标，选「退出 SayIt」，再重新打开。如果反复出现，请在设置里提交诊断。",
-        (false, true) => "SayIt's main window failed to start, so voice input is unavailable for now.\n\nPlease quit SayIt from its icon in the menu bar at the top of the screen, then open it again. If this keeps happening, send a diagnostics report from Settings.",
+        (true, false) => "Simple Say Type 的主界面没能启动，语音输入暂时不可用。\n\n请从托盘图标右键退出 Simple Say Type，再重新打开。",
+        (false, false) => "Simple Say Type's main window failed to start, so voice input is unavailable for now.\n\nPlease quit Simple Say Type from the tray icon and open it again.",
+        (true, true) => "Simple Say Type 的主界面没能启动，语音输入暂时不可用。\n\n请点屏幕顶部菜单栏里的 Simple Say Type 图标，选「退出 Simple Say Type」，再重新打开。",
+        (false, true) => "Simple Say Type's main window failed to start, so voice input is unavailable for now.\n\nPlease quit Simple Say Type from its icon in the menu bar at the top of the screen, then open it again.",
     };
     #[cfg(target_os = "windows")]
     thread::spawn(move || {
         use windows::core::HSTRING;
         use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND};
         unsafe {
-            MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("SayIt"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+            MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Simple Say Type"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
         }
     });
     #[cfg(target_os = "macos")]
@@ -535,14 +536,14 @@ fn main() {
     }
 
     log::info!(
-        "SayIt starting version={} profile={} pid={}",
+        "Simple Say Type starting version={} profile={} pid={}",
         env!("CARGO_PKG_VERSION"),
         if cfg!(debug_assertions) { "debug" } else { "release" },
         std::process::id(),
     );
     log::info!("Log file: {:?}", dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.sayit.app")
+        .join(crate::defaults::APP_DIR)
         .join("logs")
         .join("sayit.log"));
 
@@ -566,7 +567,7 @@ fn main() {
         "WebView2 environment userDataDir={:?} argsSource={} argsLen={} argsFingerprint={}",
         dirs::data_local_dir()
             .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("com.sayit.app")
+            .join(crate::defaults::APP_DIR)
             .join("EBWebView"),
         browser_args_source,
         browser_args.len(),
@@ -581,17 +582,12 @@ fn main() {
 
     let db_path = dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.sayit.app")
+        .join(crate::defaults::APP_DIR)
         .join("sayit.db");
 
     let (storage, storage_recovery) = Storage::open_or_recover(db_path);
     if let Some(recovery) = storage_recovery {
         notify_storage_recovery(recovery);
-    }
-
-    // One-time migration from Electron app's SQLite database
-    if let Err(e) = storage.migrate_from_electron() {
-        eprintln!("Warning: Electron data migration failed: {}", e);
     }
 
     // Clean up expired audio files on startup
@@ -718,13 +714,18 @@ fn main() {
         .manage(window_state)
         .manage(keyboard_hook)
         .manage(context_detector)
-        .manage(commands::update_notification::UpdateNotificationState::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 commands::native_capture::close_all_for_page_reload();
             }
         })
         .setup(move |app| {
+            // Here and not earlier: a second instance has already exited, so the key of a running
+            // older version is never moved from under it.
+            let moved = secrets::migrate_legacy(&app.state::<Storage>());
+            if moved != "none" {
+                commands::system::write_log_line(&format!("[secrets] legacy key migration: {moved}"));
+            }
             // macOS：登录时要不要启动只由「登录时自动启动」决定，不让系统的「重新登录时重新打开窗口」
             // 把 SayIt 当普通应用不带参数地拉起来（那样主窗口会在登录后弹出来，见 appkit.rs）。
             #[cfg(target_os = "macos")]
@@ -827,32 +828,7 @@ fn main() {
                     });
             }
 
-            // 首次安装时自动启用开机自启（仅执行一次）
-            {
-                use tauri_plugin_autostart::ManagerExt;
-                let storage: tauri::State<Storage> = app.state();
-                let autostart = app.autolaunch();
-                let already_set = storage.get("autoLaunchInitialized", None);
-                if already_set.is_null() || already_set.as_str() == Some("") {
-                    // 首次运行，注册开机自启并标记（新注册已带 --minimized 参数）
-                    let _ = autostart.enable();
-                    let flag = serde_json::json!("true");
-                    let _ = storage.set("autoLaunchInitialized", &flag);
-                    let _ = storage.set("autoLaunchArgsMigrated", &flag);
-                    log::info!("Auto-launch enabled on first run");
-                } else {
-                    // 老用户迁移：旧自启项不带 --minimized 参数，重新注册一次以写入新参数
-                    let migrated = storage.get("autoLaunchArgsMigrated", None);
-                    if migrated.as_str() != Some("true") {
-                        if autostart.is_enabled().unwrap_or(false) {
-                            let _ = autostart.disable();
-                            let _ = autostart.enable();
-                            log::info!("Auto-launch re-registered with --minimized arg");
-                        }
-                        let _ = storage.set("autoLaunchArgsMigrated", &serde_json::json!("true"));
-                    }
-                }
-            }
+            // Autostart stays off until the user turns it on in the settings window.
 
             Ok(())
         })
@@ -870,6 +846,9 @@ fn main() {
             commands::storage::store_get,
             commands::storage::store_set,
             commands::storage::store_delete,
+            secrets::secret_has,
+            secrets::secret_set,
+            secrets::secret_delete,
             // History
             commands::storage::history_list,
             commands::storage::history_count,
@@ -899,12 +878,6 @@ fn main() {
             commands::system::get_system_ui_language,
             commands::system::get_auto_launch,
             commands::system::set_auto_launch,
-            commands::system::install_downloaded_update,
-            commands::system::download_update,
-            commands::system::verify_update_package,
-            commands::update_notification::sync_update_notification,
-            commands::update_notification::get_update_notification,
-            commands::update_notification::fit_update_notification,
             commands::system::append_debug_log,
             commands::system::save_audio_to_downloads,
             commands::system::reveal_file_in_folder,
@@ -1050,21 +1023,16 @@ fn main() {
                 }
             }
         })
-        // 用 build + run 而不是直接 run：需要在 RunEvent::Exit 上挂"退出时兜底安装更新"。
-        // 用户没点更新图标就直接关掉 SayIt 时，在这里把已下载的新版静默装掉，
-        // 下次打开即是新版 —— 否则更新完全依赖用户主动点击，不点的人永远留在旧版。
+        // Upstream installs pending SayIt updates on exit here. This app has no updater on purpose.
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
+        .run(|_app_handle, _event| {
             // macOS：主窗藏起来后点 Dock 图标，系统发 Reopen，此时把主窗显示出来。
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = event {
-                if let Some(w) = app_handle.get_webview_window("main") {
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if let Some(w) = _app_handle.get_webview_window("main") {
                     window::show_main_window(&w);
                 }
-            }
-            if let tauri::RunEvent::Exit = event {
-                commands::system::install_pending_update_on_exit(app_handle);
             }
         });
 }

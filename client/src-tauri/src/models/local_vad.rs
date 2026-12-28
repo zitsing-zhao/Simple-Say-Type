@@ -62,6 +62,132 @@ pub fn detect_speech_for_cuts(
     run_vad(samples, sample_rate, CUT_MIN_SILENCE_MS, CUT_SPEECH_PAD_MS)
 }
 
+/// 增量 VAD 快照：带留白的人声段，以及未加留白的原始语音时长（毫秒）。
+#[derive(Debug, Default, Clone)]
+pub struct VadSnapshot {
+    pub segments: Vec<Range<usize>>,
+    /// 原始未加留白的语音时长（毫秒），每帧 probability >= SPEECH_THRESHOLD 计一个窗口。
+    pub raw_voiced_ms: usize,
+}
+
+/// 增量 Silero VAD：跨轮复用单个 `SileroVad` 实例，只推进新增的完整 512 采样窗口，
+/// 避免流式每轮从头重跑整个 20 s 缓冲。`include_tail = true`（收尾时）对末尾不足
+/// 一窗的尾巴补零跑一帧，与 `detect_speech_segments` 逐采样一致。
+pub struct StreamingVad {
+    sample_rate: usize,
+    vad: Option<SileroVad>,
+    window_size: usize,
+    probs: Vec<f32>,
+    processed: usize,
+    tail_flushed: bool,
+}
+
+impl Default for StreamingVad {
+    fn default() -> Self {
+        Self::new(16_000)
+    }
+}
+
+impl StreamingVad {
+    pub fn new(sample_rate: usize) -> Self {
+        Self {
+            sample_rate,
+            vad: None,
+            window_size: 512,
+            probs: Vec::new(),
+            processed: 0,
+            tail_flushed: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(vad) = self.vad.as_mut() {
+            vad.reset();
+        }
+        self.probs.clear();
+        self.processed = 0;
+        self.tail_flushed = false;
+    }
+
+    pub fn detect(
+        &mut self,
+        samples: &[f32],
+        include_tail: bool,
+    ) -> Result<VadSnapshot, String> {
+        if samples.is_empty() {
+            self.reset();
+            return Ok(VadSnapshot::default());
+        }
+        if self.tail_flushed || samples.len() < self.processed {
+            self.reset();
+        }
+        if self.vad.is_none() {
+            let vad = SileroVad::with_sample_rate(self.sample_rate)
+                .map_err(|e| format!("Failed to create Silero VAD: {e}"))?;
+            self.window_size = vad.source_window_samples();
+            self.vad = Some(vad);
+        }
+        let win = self.window_size;
+        let vad = self.vad.as_mut().unwrap();
+        while self.processed + win <= samples.len() {
+            let p = vad
+                .forward_chunk(&samples[self.processed..self.processed + win])
+                .map_err(|e| format!("Silero VAD inference failed: {e}"))?;
+            self.probs.push(p);
+            self.processed += win;
+        }
+        if include_tail && self.processed < samples.len() {
+            let mut tail = vec![0.0f32; win];
+            let rem = samples.len() - self.processed;
+            tail[..rem].copy_from_slice(&samples[self.processed..]);
+            let p = vad
+                .forward_chunk(&tail)
+                .map_err(|e| format!("Silero VAD inference failed: {e}"))?;
+            self.probs.push(p);
+            self.processed = samples.len();
+            self.tail_flushed = true;
+        }
+
+        let segments = segments_from_probs(
+            &self.probs,
+            samples.len(),
+            self.sample_rate,
+            win,
+            MIN_SILENCE_MS,
+            SPEECH_PAD_MS,
+        );
+        let voiced_frames = self.probs.iter().filter(|&&p| p >= SPEECH_THRESHOLD).count();
+        let raw_voiced_ms =
+            voiced_frames.saturating_mul(win).saturating_mul(1000) / self.sample_rate.max(1);
+        Ok(VadSnapshot { segments, raw_voiced_ms })
+    }
+}
+
+fn segments_from_probs(
+    probabilities: &[f32],
+    audio_len: usize,
+    sample_rate: usize,
+    window_size_samples: usize,
+    min_silence_ms: usize,
+    speech_pad_ms: usize,
+) -> Vec<Range<usize>> {
+    let segments = get_timestamps_from_probs_with_config(
+        probabilities,
+        audio_len,
+        TimestampConfig {
+            sampling_rate: sample_rate,
+            threshold: SPEECH_THRESHOLD,
+            min_speech_duration_ms: MIN_SPEECH_MS,
+            min_silence_duration_ms: min_silence_ms,
+            speech_pad_ms,
+            window_size_samples,
+            ..Default::default()
+        },
+    );
+
+    normalize_segments(segments.iter().map(|s| s.start..s.end), audio_len)
+}
+
 fn run_vad(
     samples: &[f32],
     sample_rate: usize,
@@ -79,23 +205,13 @@ fn run_vad(
         .forward_audio(samples)
         .map_err(|e| format!("Silero VAD inference failed: {e}"))?;
 
-    let segments = get_timestamps_from_probs_with_config(
+    Ok(segments_from_probs(
         &probabilities,
         samples.len(),
-        TimestampConfig {
-            sampling_rate: sample_rate,
-            threshold: SPEECH_THRESHOLD,
-            min_speech_duration_ms: MIN_SPEECH_MS,
-            min_silence_duration_ms: min_silence_ms,
-            speech_pad_ms,
-            window_size_samples,
-            ..Default::default()
-        },
-    );
-
-    Ok(normalize_segments(
-        segments.iter().map(|s| s.start..s.end),
-        samples.len(),
+        sample_rate,
+        window_size_samples,
+        min_silence_ms,
+        speech_pad_ms,
     ))
 }
 
@@ -501,5 +617,69 @@ mod tests {
         assert!(audio[span.clone()][pause_start - span.start..pause_end - span.start]
             .iter()
             .all(|sample| *sample == 0.0));
+    }
+
+    fn read_test_en_speech() -> Vec<f32> {
+        let bytes = include_bytes!("../../resources/test_en.wav");
+        let at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+        bytes[at..]
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+            .collect()
+    }
+
+    /// 增量 VAD 按 200 ms 逐帧喂入，最终收尾应与整段 `detect_speech_segments` 逐采样一致。
+    #[test]
+    fn streaming_vad_matches_batch_on_real_speech() {
+        let zh = read_test_speech();
+        let en = read_test_en_speech();
+        let mut paused = Vec::new();
+        for _ in 0..3 {
+            paused.extend_from_slice(&zh);
+            paused.extend(std::iter::repeat(0.0).take(SR));
+        }
+
+        for audio in [&zh, &en, &paused] {
+            let mut svad = StreamingVad::new(SR);
+            let mut end = SR / 5;
+            while end < audio.len() {
+                let _ = svad.detect(&audio[..end], false).unwrap();
+                end += SR / 5;
+            }
+            let streamed = svad.detect(audio, true).unwrap();
+            let batch = detect_speech_segments(audio, SR).unwrap();
+            assert_eq!(streamed.segments, batch);
+            assert!(streamed.raw_voiced_ms > 1000);
+        }
+    }
+
+    /// `raw_voiced_ms` 只计真正过阈值的帧，不含前后各 450 ms 的留白。
+    #[test]
+    fn streaming_vad_raw_voiced_ms_excludes_speech_padding() {
+        let zh = read_test_speech();
+        let mut svad = StreamingVad::new(SR);
+        // test_zh.wav 前 650 ms 静音，到 800 ms 时只有 ~64 ms 真正人声，但加了留白后段长 > 500 ms
+        let snap = svad.detect(&zh[..800 * SR / 1000], false).unwrap();
+        assert!(!snap.segments.is_empty());
+        let padded_ms = (snap.segments[0].end - snap.segments[0].start) * 1000 / SR;
+        assert!(padded_ms >= 450, "padded_ms={padded_ms}");
+        assert!(snap.raw_voiced_ms < 200, "raw_voiced_ms={}", snap.raw_voiced_ms);
+    }
+
+    /// 笔记本阵列麦克风常见 0.03 峰值电平下，VAD 仍应完整检出人声。
+    #[test]
+    fn quiet_mic_level_at_003_peak_is_detected() {
+        let en = read_test_en_speech();
+        let quiet: Vec<f32> = en.iter().map(|s| s * 0.04).collect(); // peak ≈ 0.031
+        let ref_segs = detect_speech_segments(&en, SR).unwrap();
+        let quiet_segs = detect_speech_segments(&quiet, SR).unwrap();
+        assert_eq!(quiet_segs.len(), ref_segs.len());
+        let dur = |v: &[Range<usize>]| v.iter().map(|r| r.end - r.start).sum::<usize>();
+        assert!(
+            dur(&quiet_segs) * 10 >= dur(&ref_segs) * 9,
+            "quiet mic VAD dropped speech: {} vs {}",
+            dur(&quiet_segs),
+            dur(&ref_segs)
+        );
     }
 }

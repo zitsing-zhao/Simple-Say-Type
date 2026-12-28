@@ -19,7 +19,7 @@ import * as bridge from './bridge'
 import { addRuntimeEvent } from './debugLog'
 import { getBackendBaseUrl } from './runtimeConfig'
 import { getWorkMode } from './transcription'
-import { isClientAiConfigComplete, loadClientAiConfig } from './transcription/clientAiPolish'
+import { isClientAiReady, loadClientAiConfig } from './transcription/clientAiPolish'
 import { loadServerAiSource } from './transcription/serverAiSource'
 
 /** 写 Prompt 比整理一句话慢得多（输出几百字），给足时间 */
@@ -110,7 +110,7 @@ async function serverCanWrite(): Promise<boolean> {
 export async function resolvePromptWriter(): Promise<PromptWriterSource | null> {
   try {
     if (getWorkMode() === 'server' && await loadServerAiSource() === 'managed' && await serverCanWrite()) return 'server'
-    return isClientAiConfigComplete(await loadClientAiConfig()) ? 'client' : null
+    return await isClientAiReady(await loadClientAiConfig()) ? 'client' : null
   } catch {
     return null
   }
@@ -208,7 +208,7 @@ async function runOnServer(text: string, systemPrompt: string): Promise<AiResult
 
 async function runOnClient(text: string, systemPrompt: string, outputCharsHint: number): Promise<AiResult> {
   const config = await loadClientAiConfig()
-  if (!isClientAiConfigComplete(config)) throw new Error('AI provider is not configured')
+  if (!await isClientAiReady(config)) throw new Error('AI provider is not configured')
   let timeoutId: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([

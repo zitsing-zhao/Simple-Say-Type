@@ -139,7 +139,7 @@ fn app_version() -> String {
 fn audio_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.sayit.app")
+        .join(crate::defaults::APP_DIR)
         .join("audio")
 }
 
@@ -149,7 +149,7 @@ fn backup_dir() -> PathBuf {
         .unwrap_or_else(|| {
             dirs::data_local_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join("com.sayit.app")
+                .join(crate::defaults::APP_DIR)
         })
         .join("SayIt Backups")
 }

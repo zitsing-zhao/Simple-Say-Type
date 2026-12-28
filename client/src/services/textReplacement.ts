@@ -13,12 +13,9 @@ const STORAGE_KEY = 'textReplacements'
 
 /** 内置默认文本替换规则（新用户首次使用时填充） */
 // i18n-allow-start: 中文 ASR 默认替换数据，不是界面文案
-export const BUILTIN_REPLACEMENTS: TextReplacementRule[] = [
-  { id: 'builtin_1', from: '安卓说话', to: '按住说话', enabled: true },
-  { id: 'builtin_2', from: '我的邮箱', to: 'test@example.com', enabled: true },
-  { id: 'builtin_3', from: 'pump', to: 'Prompt', enabled: true },
-  { id: 'builtin_4', from: 'Cloud Code', to: 'Claude Code', enabled: true },
-]
+// Empty on purpose: upstream shipped sample rules here ("pump" -> "Prompt", an example e-mail address)
+// that silently rewrote ordinary dictation. Corrections come only from the user's own vocabulary.
+export const BUILTIN_REPLACEMENTS: TextReplacementRule[] = []
 // i18n-allow-end
 
 export async function getTextReplacements(): Promise<TextReplacementRule[]> {

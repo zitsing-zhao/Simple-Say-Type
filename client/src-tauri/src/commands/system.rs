@@ -23,7 +23,7 @@ const ROTATED_FILES_KEEP: usize = 3;
 fn log_dir() -> std::path::PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.sayit.app")
+        .join(crate::defaults::APP_DIR)
         .join("logs")
 }
 
@@ -245,7 +245,7 @@ pub fn get_client_runtime_info(storage: State<Storage>) -> Result<ClientRuntimeI
 /// 判定只保留一处（`locale::system_ui_lang`），两边都问它。
 #[tauri::command]
 pub fn get_system_ui_language() -> String {
-    crate::locale::system_ui_lang().tag().to_string()
+    crate::locale::Lang::En.tag().to_string()
 }
 
 #[tauri::command]

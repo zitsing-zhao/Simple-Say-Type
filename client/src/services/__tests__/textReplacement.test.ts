@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { applyReplacements, applyReplacementsBeforeAi, parseBatchReplacements, type TextReplacementRule } from '../textReplacement'
 
 function rule(from: string, to: string, enabled = true): TextReplacementRule {
@@ -144,5 +144,19 @@ describe('applyReplacementsBeforeAi（整理前那一遍）', () => {
     const rules = [rule('Cloud Code', 'Claude Code'), rule('pump', 'Prompt'), rule('嗯', '')]
     const text = '嗯写个 pump 给 Cloud Code'
     expect(applyReplacements(applyReplacementsBeforeAi(text, rules), rules)).toBe(applyReplacements(text, rules))
+  })
+})
+
+describe('no rules saved', () => {
+  it('leaves ordinary dictation alone: no built-in sample rules', async () => {
+    vi.resetModules()
+    vi.doMock('../store', () => ({ getSetting: async (_key: string, fallback: unknown) => fallback, setSetting: vi.fn() }))
+    const fresh = await import('../textReplacement')
+    // i18n-allow-start: words the upstream sample rules used to rewrite
+    const text = 'Check the pump. 我的邮箱在 Cloud Code 里。安卓说话'
+    // i18n-allow-end
+    expect(await fresh.applyTextReplacements(text)).toBe(text)
+    expect(await fresh.applyTextReplacementsBeforeAi(text)).toBe(text)
+    vi.doUnmock('../store')
   })
 })

@@ -69,11 +69,13 @@ fn stage_transcribe_runtime_libs() {
         }
     }
 
-    // OUT_DIR = target/<profile>/build/<pkg>-<hash>/out → 上溯三层 = target/<profile>
+    // target/<profile> is the parent of the `build` directory. Older cargo puts OUT_DIR in
+    // build/<pkg>-<hash>/out, cargo 1.101 in build/<pkg>/<hash>/out, so look for the name, not the depth.
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let profile_dir = out_dir
         .ancestors()
-        .nth(3)
+        .find(|dir| dir.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
         .expect("OUT_DIR 形状变了")
         .to_path_buf();
 

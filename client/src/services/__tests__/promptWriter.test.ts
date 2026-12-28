@@ -5,12 +5,14 @@ const mocks = vi.hoisted(() => ({
   workMode: 'server' as string,
   aiSource: 'managed' as string,
   settings: {} as Record<string, unknown>,
+  hasApiKey: vi.fn(async (_provider: string) => true),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('../transcription', () => ({ getWorkMode: () => mocks.workMode }))
 vi.mock('../transcription/serverAiSource', () => ({ loadServerAiSource: async () => mocks.aiSource }))
 vi.mock('../runtimeConfig', () => ({ getBackendBaseUrl: () => 'http://server' }))
 vi.mock('../bridge', () => ({ getClientRuntimeInfo: async () => ({ deviceId: 'sayit-test' }) }))
+vi.mock('../secrets', () => ({ hasApiKey: mocks.hasApiKey }))
 vi.mock('../debugLog', () => ({ addRuntimeEvent: vi.fn() }))
 vi.mock('../store', () => ({ getSetting: async (key: string, fallback: unknown) => mocks.settings[key] ?? fallback }))
 
@@ -90,7 +92,7 @@ describe('cleanDescription', () => {
 describe('who writes', () => {
   const fetchMock = vi.fn()
   const respond = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
-  const ownAi = { 'cloudAi.provider': 'deepseek', 'cloudAi.apiUrl': 'https://x', 'cloudAi.apiKey': 'k', 'cloudAi.model': 'm' }
+  const ownAi = { 'cloudAi.provider': 'groq', 'cloudAi.model': 'm' }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -115,11 +117,14 @@ describe('who writes', () => {
 
   it('falls back to the own provider for older servers and servers without AI', async () => {
     fetchMock.mockImplementation(async () => respond({ llm: true }))
-    expect(await resolvePromptWriter()).toBeNull()
     mocks.settings = ownAi
+    mocks.hasApiKey.mockResolvedValueOnce(false)
+    expect(await resolvePromptWriter()).toBeNull()
     expect(await resolvePromptWriter()).toBe('client')
     mocks.invoke.mockResolvedValue({ text: '整理成邮件。', elapsed_ms: 5 })
     expect(await writePresetDescription('你是邮件助手')).toBe('整理成邮件')
+    // The key stays in Windows Credential Manager; the web side sends an empty one.
+    expect(mocks.invoke.mock.calls[0][1].request.ai_config).toMatchObject({ provider: 'groq', api_key: '' })
   })
 
   it('does not ask the server when the user picked their own AI or another mode', async () => {

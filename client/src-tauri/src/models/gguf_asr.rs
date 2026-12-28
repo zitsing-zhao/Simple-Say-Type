@@ -62,8 +62,16 @@ pub(crate) struct Loaded {
     /// `localAsr.language`（只有 auto/zh/en/ja/ko）不能直接透传，得按这份清单
     /// 解析成模型真正认识的那个串。详见 `resolve_language`。
     languages: Vec<String>,
+    /// 模型架构名（如 `"sensevoice"` / `"funasr_nano"`），用于按架构选线程数与静音补齐。
+    arch: String,
     /// 一个标点都没给时要不要重试。只有 Fun-ASR Nano 需要，原因见 `restore_punctuation`。
     punct_retry: bool,
+    /// 推理前在音频末尾补多少毫秒静音。SenseVoice 的 LFR 右边界复制 + SAN-M FSMN（±300 ms）
+    /// 在句中截断时会把尾音涂成乱字（"Pleasen" / "Pleasescribe" / "测试材"），补 300 ms
+    /// 静音即可消除，且对完整句零幻觉。其余架构为 0。
+    tail_pad_ms: usize,
+    /// 当前 session 解码过的最大采样数；CPU SenseVoice 结束长口述后据此重建空 session 归还内存。
+    peak_decoded_samples: usize,
     session: Session,
 }
 
@@ -178,6 +186,14 @@ pub fn init_backends() {
 #[cfg(test)]
 pub fn model_is_downloaded(model_id: &str) -> bool {
     find_gguf(&model_dir(model_id)).is_ok()
+}
+
+/// 测试专用互斥锁：所有会加载 / 推理 / 卸载真实模型的测试必须持锁，
+/// 避免并发运行测试时一个测试的 `unload()` 打断另一个正在跑的测试或干扰计时。
+#[cfg(test)]
+pub(crate) fn test_model_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// 一个已注册的计算设备，给前端（诊断页 / 设置页）展示用。
@@ -487,9 +503,13 @@ fn ensure_loaded(model_id: &str, accelerator: &str, gpu_device: &str) -> Result<
             };
             let (mut entry, arch) = load_entry(model_id, &path, accelerator, gpu_device, &options)?;
             let load_ms = start.elapsed().as_millis();
-            // 预热：见 warmup() 的说明。必须在放进缓存之前做完，否则并发的第一次转写会
-            // 抢在预热之前跑，白付一次 pipeline 编译。
-            let warmup_ms = warmup(&mut entry);
+            // 预热：见 warmup() 的说明。CPU 后端没有 Vulkan pipeline 惰性编译，实测首次冷跑
+            // 与稳定态无差异（159ms vs 185ms），跳过可省 ~100-150ms 加载耗时和初始内存占用。
+            let warmup_ms = if is_cpu_backend(&entry.backend) {
+                0
+            } else {
+                warmup(&mut entry)
+            };
             (entry, arch, load_ms, warmup_ms)
         }
     };
@@ -551,7 +571,7 @@ fn load_entry(
     let supports_itn = model.supports(Feature::Itn);
     let supports_pnc = model.supports(Feature::Pnc);
     let session = model
-        .session_with(&session_options())
+        .session_with(&session_options_for(&arch))
         .map_err(|e| format!("Failed to create session ({}): {}", model_id, e))?;
 
     let max_audio_ms = session
@@ -570,17 +590,49 @@ fn load_entry(
         supports_pnc,
         languages,
         punct_retry: arch == "funasr_nano",
+        tail_pad_ms: if arch == "sensevoice" { SENSEVOICE_TAIL_PAD_MS } else { 0 },
+        arch: arch.clone(),
+        peak_decoded_samples: 0,
         session,
     };
     Ok((entry, arch))
 }
 
-/// 建 session 的参数。只改 CPU 线程数，其余用库默认。
-fn session_options() -> SessionOptions {
+/// SenseVoice 末尾静音补齐时长（毫秒）：覆盖 LFR 右边界复制与 SAN-M FSMN 的右感受野，
+/// 消除句中/词尾截断时的乱字，对完整句不引入幻觉。
+const SENSEVOICE_TAIL_PAD_MS: usize = 300;
+/// SenseVoice Small（d_model=512）每层矩阵很小，实测在 Core Ultra 9 185H（6 性能核）上
+/// 4 线程在空闲与高负载下均优于或持平 6/8 线程、抖动更小且少占三分之一核心。
+const SENSEVOICE_MAX_CPU_THREADS: i32 = 4;
+/// 一次解码超过这个时长后，会话收尾时在 CPU SenseVoice 上重建空 session，把 ggml scheduler
+/// 峰值工作集（20 s 约 70 MB）在 0 ms 内还给系统，模型权重继续常驻。
+const SHRINK_SESSION_MIN_SAMPLES: usize = 6 * 16_000;
+
+fn is_cpu_backend(backend: &str) -> bool {
+    backend.to_lowercase().contains("cpu")
+}
+
+/// 按架构建 session 参数。`SAYIT_ASR_THREADS` 显式覆盖时原样生效。
+fn session_options_for(arch: &str) -> SessionOptions {
+    let (base, overridden) = cpu_threads_config();
     SessionOptions {
-        n_threads: cpu_threads(),
+        n_threads: resolve_session_threads(arch, base, overridden),
         ..Default::default()
     }
+}
+
+fn resolve_session_threads(arch: &str, base_threads: i32, env_overridden: bool) -> i32 {
+    if env_overridden {
+        return base_threads;
+    }
+    if arch == "sensevoice" {
+        return if base_threads > 0 {
+            base_threads.min(SENSEVOICE_MAX_CPU_THREADS)
+        } else {
+            SENSEVOICE_MAX_CPU_THREADS
+        };
+    }
+    base_threads
 }
 
 /// 跑在 CPU 上的那部分算子用几个线程。
@@ -594,8 +646,8 @@ fn session_options() -> SessionOptions {
 /// 所以取「性能核的物理核数」，上限 8，这也是 llama.cpp 默认线程数的取法。
 /// 查不到拓扑时返回 0，交回库默认。
 /// `SAYIT_ASR_THREADS` 环境变量可以覆盖，只给实测对比用。
-fn cpu_threads() -> i32 {
-    static THREADS: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+fn cpu_threads_config() -> (i32, bool) {
+    static THREADS: std::sync::OnceLock<(i32, bool)> = std::sync::OnceLock::new();
     *THREADS.get_or_init(|| {
         if let Some(n) = std::env::var("SAYIT_ASR_THREADS")
             .ok()
@@ -603,12 +655,17 @@ fn cpu_threads() -> i32 {
             .filter(|n| *n >= 0)
         {
             log::info!("Local ASR CPU threads overridden by SAYIT_ASR_THREADS={}", n);
-            return n;
+            return (n, true);
         }
         let n = performance_core_count().map(|n| n.clamp(1, 8) as i32).unwrap_or(0);
         log::info!("Local ASR CPU threads: {} (0 = library default)", n);
-        n
+        (n, false)
     })
+}
+
+#[cfg(test)]
+fn cpu_threads() -> i32 {
+    cpu_threads_config().0
 }
 
 #[cfg(target_os = "macos")]
@@ -705,7 +762,7 @@ struct SpeedPick {
 fn speed_pick_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.sayit.app")
+        .join(crate::defaults::APP_DIR)
         .join("local-asr-speed.json")
 }
 
@@ -755,7 +812,11 @@ fn load_fastest_with_igpu(
         let t0 = Instant::now();
         let (mut entry, arch) = load_entry(model_id, path, accelerator, gpu_device, options)?;
         let load_ms = t0.elapsed().as_millis();
-        let warmup_ms = warmup(&mut entry);
+        let warmup_ms = if is_cpu_backend(&entry.backend) {
+            0
+        } else {
+            warmup(&mut entry)
+        };
         Ok((entry, arch, load_ms, warmup_ms))
     };
 
@@ -935,6 +996,24 @@ fn run_options(
     }
 }
 
+/// 单次推理的输出：识别文本 + 自动语种检测结果（显式指定语种或模型不支持时为 None）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DecodeOutput {
+    pub text: String,
+    pub language: Option<String>,
+}
+
+/// 在末尾补 `pad_samples` 个零。非空且需要补齐时才分配新缓冲。
+fn pad_tail<'a>(samples: &'a [f32], pad_samples: usize) -> std::borrow::Cow<'a, [f32]> {
+    if pad_samples == 0 || samples.is_empty() {
+        return std::borrow::Cow::Borrowed(samples);
+    }
+    let mut padded = Vec::with_capacity(samples.len() + pad_samples);
+    padded.extend_from_slice(samples);
+    padded.resize(samples.len() + pad_samples, 0.0);
+    std::borrow::Cow::Owned(padded)
+}
+
 /// 用常驻 session 转写。超过 session 上限的音频按上限切段顺序解码。
 /// `language` 是每次转写传入的运行时参数，不影响模型缓存。
 fn transcribe_with_cache(
@@ -942,7 +1021,7 @@ fn transcribe_with_cache(
     sample_rate: usize,
     language: &str,
     cancel: Option<&CancelToken>,
-) -> Result<String, String> {
+) -> Result<DecodeOutput, String> {
     let mut cache = CACHE.lock().map_err(|e| format!("Failed to acquire model cache lock: {}", e))?;
     let entry = cache.as_mut().ok_or("Model is not loaded")?;
     // 守卫会在所有成功/错误返回路径上、释放 CACHE 锁之前刷新最后活动时间。
@@ -986,7 +1065,7 @@ fn run_cached(
     samples: &[f32],
     sample_rate: usize,
     language: &str,
-) -> Result<String, String> {
+) -> Result<DecodeOutput, String> {
     let opts = run_options(
         language,
         &entry.languages,
@@ -999,12 +1078,18 @@ fn run_cached(
     } else {
         usize::MAX
     };
+    let pad = (entry.tail_pad_ms.saturating_mul(sample_rate)) / 1000;
 
-    if samples.len() <= limit {
+    if samples.len().saturating_add(pad) <= limit {
+        let input = pad_tail(samples, pad);
+        entry.peak_decoded_samples = entry.peak_decoded_samples.max(input.len());
         return entry
             .session
-            .run(samples, &opts)
-            .map(|t| t.text.trim().to_string())
+            .run(&input, &opts)
+            .map(|t| DecodeOutput {
+                text: t.text.trim().to_string(),
+                language: t.language,
+            })
             .map_err(|e| format!("Inference failed: {}", e));
     }
 
@@ -1014,15 +1099,25 @@ fn run_cached(
         samples.len() as f64 / sample_rate as f64,
         limit as f64 / sample_rate as f64
     );
+    let seg_limit = limit.saturating_sub(pad).max(sample_rate);
     let mut out = String::new();
-    for chunk in samples.chunks(limit) {
+    let mut detected_lang = None;
+    for chunk in samples.chunks(seg_limit) {
+        let input = pad_tail(chunk, pad);
+        entry.peak_decoded_samples = entry.peak_decoded_samples.max(input.len());
         let text = entry
             .session
-            .run(chunk, &opts)
+            .run(&input, &opts)
             .map_err(|e| format!("Inference failed: {}", e))?;
+        if detected_lang.is_none() {
+            detected_lang = text.language;
+        }
         append_segment_text(&mut out, &text.text);
     }
-    Ok(out)
+    Ok(DecodeOutput {
+        text: out,
+        language: detected_lang,
+    })
 }
 
 /// 把分段识别出的一段文字接到结果后面。超上限分段、local_asr 按停顿切块、
@@ -1239,6 +1334,22 @@ pub(crate) fn restore_punctuation(
     }
 }
 
+/// 同 `transcribe_cancellable`，同时返回模型检测到的语种，供流式首条字幕稳态判断用。
+pub(crate) fn transcribe_cancellable_with_meta(
+    model_id: &str,
+    language: &str,
+    accelerator: &str,
+    gpu_device: &str,
+    samples: &[f32],
+    sample_rate: usize,
+    cancel: Option<&CancelToken>,
+) -> Result<DecodeOutput, String> {
+    with_gpu_fallback(model_id, accelerator, gpu_device, |accel| {
+        ensure_loaded(model_id, accel, gpu_device)?;
+        transcribe_with_cache(samples, sample_rate, language, cancel)
+    })
+}
+
 /// 同 `transcribe`，但可以用 `cancel` 从别的线程打断正在跑的这一次。
 /// 打断后返回 `Err(ABORTED)`。只有支持 abort 回调的模型族会在中途停下，
 /// 其余的跑完这一次才返回，结果同样按 `ABORTED` 丢弃。
@@ -1251,10 +1362,44 @@ pub fn transcribe_cancellable(
     sample_rate: usize,
     cancel: Option<&CancelToken>,
 ) -> Result<String, String> {
-    with_gpu_fallback(model_id, accelerator, gpu_device, |accel| {
-        ensure_loaded(model_id, accel, gpu_device)?;
-        transcribe_with_cache(samples, sample_rate, language, cancel)
-    })
+    transcribe_cancellable_with_meta(
+        model_id,
+        language,
+        accelerator,
+        gpu_device,
+        samples,
+        sample_rate,
+        cancel,
+    )
+    .map(|o| o.text)
+}
+
+/// 一次口述结束后调用：如果 CPU SenseVoice 的 session 曾因长音频扩出大块激活/logits 缓冲，
+/// 就在同一份常驻 Model 上重建一个空 session（实测 0 ms），把约 70 MB 峰值工作集立即还给系统，
+/// 模型权重保留在内存里，下一次识别无冷启动开销。
+pub(crate) fn shrink_idle_session() {
+    let Ok(mut cache) = CACHE.lock() else {
+        return;
+    };
+    let Some(entry) = cache.as_mut() else {
+        return;
+    };
+    if entry.arch != "sensevoice"
+        || !is_cpu_backend(&entry.backend)
+        || entry.peak_decoded_samples < SHRINK_SESSION_MIN_SAMPLES
+    {
+        return;
+    }
+    let model = entry.session.model();
+    match model.session_with(&session_options_for(&entry.arch)) {
+        Ok(fresh) => {
+            entry.session = fresh;
+            entry.peak_decoded_samples = 0;
+        }
+        Err(e) => {
+            log::warn!("Could not shrink idle SenseVoice session: {}", e);
+        }
+    }
 }
 
 // ── 空闲卸载 ──
@@ -1465,6 +1610,7 @@ mod tests {
     /// 这条断言就是防止哪天有人把 itn 改回 Default 而没人发现。
     #[test]
     fn sensevoice_gguf_has_punctuation() {
+        let _model_guard = test_model_lock();
         let id = "sensevoice-small-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -1484,6 +1630,7 @@ mod tests {
     /// Qwen3-ASR：自带标点，且输出不该带 `<asr_text>` 这类模板前缀
     /// （sherpa 的 ONNX 导出会带，需要额外清洗；ggml 这条路不需要）。
     fn assert_qwen3_output(id: &str) {
+        let _model_guard = test_model_lock();
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
             return;
@@ -1529,6 +1676,7 @@ mod tests {
     /// `resolve_language` 应当精确命中、原样传过去。
     #[test]
     fn parakeet_en_gguf_is_punctuated_and_capitalized() {
+        let _model_guard = test_model_lock();
         let id = "parakeet-unified-en-0.6b-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -1557,6 +1705,7 @@ mod tests {
     /// 每次口述都失败。断言"有输出"就足以证明映射生效了。
     #[test]
     fn nemotron_gguf_accepts_a_bare_language_code() {
+        let _model_guard = test_model_lock();
         let id = "nemotron-asr-streaming-0.6b-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -1578,6 +1727,7 @@ mod tests {
     /// 所以这里顺便验证中文也能走通（它是目录里唯一同时覆盖中英的新模型）。
     #[test]
     fn nemotron_gguf_handles_chinese_via_locale_mapping() {
+        let _model_guard = test_model_lock();
         let id = "nemotron-asr-streaming-0.6b-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -1596,6 +1746,7 @@ mod tests {
     /// 它还是个 audio-LLM（带 chat template），所以顺带守住"别把模板前缀吐出来"。
     #[test]
     fn funasr_nano_gguf_is_clean_and_punctuated() {
+        let _model_guard = test_model_lock();
         let id = "funasr-nano-2512-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -1889,6 +2040,7 @@ mod tests {
     /// 那种量级的额外开销。用"第一次 ≈ 第二次"来验证，比断言绝对耗时稳。
     #[test]
     fn first_transcribe_after_load_is_not_slower_than_the_second() {
+        let _model_guard = test_model_lock();
         let id = "sensevoice-small-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -1928,6 +2080,7 @@ mod tests {
     /// 严重不对（回落到了病态路径、或者 n_threads 没生效之类）。
     #[test]
     fn report_backend_and_rtf() {
+        let _model_guard = test_model_lock();
         let ids = ALL_MODELS;
         let base = read_test_wav();
         let repeats = 3;
@@ -1967,6 +2120,7 @@ mod tests {
     /// 选了 CPU，就不能悄悄还跑在 GPU 上。没 GPU 的机器上这条自然也成立。
     #[test]
     fn forcing_cpu_binds_cpu_even_when_a_gpu_exists() {
+        let _model_guard = test_model_lock();
         let id = "sensevoice-small-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -2009,6 +2163,7 @@ mod tests {
     #[test]
     #[ignore]
     fn footprint_report() {
+        let _model_guard = test_model_lock();
         init_backends();
         let base = read_test_wav();
         for id in ALL_MODELS {
@@ -2044,6 +2199,7 @@ mod tests {
     #[test]
     #[ignore]
     fn new_family_probe() {
+        let _model_guard = test_model_lock();
         init_backends();
         let base = read_test_wav();
         let mut pcm = Vec::new();
@@ -2114,6 +2270,7 @@ mod tests {
     #[test]
     #[ignore]
     fn language_detect_report() {
+        let _model_guard = test_model_lock();
         init_backends();
         // 单遍、不重复 —— 和识别测试 run_asr_benchmark 用的时长一致
         let base = read_test_wav();
@@ -2172,6 +2329,7 @@ mod tests {
     #[test]
     #[ignore]
     fn decode_knobs_report() {
+        let _model_guard = test_model_lock();
         init_backends();
         let base = read_test_wav();
         let mut pcm = Vec::new();
@@ -2272,6 +2430,7 @@ mod tests {
     /// SenseVoice 的上限只有 30 s，拿它做这条最省时间。
     #[test]
     fn audio_over_model_limit_is_chunked() {
+        let _model_guard = test_model_lock();
         let id = "sensevoice-small-gguf";
         if !model_present(id) {
             eprintln!("skip: {id} 未下载");
@@ -2297,6 +2456,7 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_cpu_threads() {
+        let _model_guard = test_model_lock();
         if let Ok(dir) = std::env::var("SAYIT_TEST_MODELS_DIR") {
             crate::models::downloader::set_custom_models_dir(Some(dir.into()));
         }
@@ -2350,5 +2510,99 @@ mod tests {
         // 非混合：所有核同一档
         assert_eq!(count_top_class(&[0u8; 8]), Some(8));
         assert_eq!(count_top_class(&[]), None);
+    }
+
+    #[test]
+    fn pad_tail_appends_exact_zero_samples_and_borrows_when_unused() {
+        let src = [0.25f32, -0.5, 0.75];
+        let same = pad_tail(&src, 0);
+        assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(&*same, &src);
+
+        let empty = pad_tail(&[], 4800);
+        assert!(matches!(empty, std::borrow::Cow::Borrowed(_)));
+        assert!(empty.is_empty());
+
+        let padded = pad_tail(&src, 4);
+        assert_eq!(&*padded, &[0.25, -0.5, 0.75, 0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn sensevoice_caps_default_cpu_threads_at_four_and_honors_override() {
+        assert_eq!(resolve_session_threads("sensevoice", 6, false), 4);
+        assert_eq!(resolve_session_threads("sensevoice", 8, false), 4);
+        assert_eq!(resolve_session_threads("sensevoice", 2, false), 2);
+        assert_eq!(resolve_session_threads("sensevoice", 0, false), 4);
+        // 环境变量显式指定时不做截断（方便基准对比）
+        assert_eq!(resolve_session_threads("sensevoice", 6, true), 6);
+        assert_eq!(resolve_session_threads("sensevoice", 8, true), 8);
+        // 其它模型保持原值
+        assert_eq!(resolve_session_threads("qwen3_asr", 6, false), 6);
+        assert_eq!(resolve_session_threads("funasr_nano", 6, false), 6);
+    }
+
+    /// 回归测试：句中截断的 "Please transcribe" 在 20 ms 起点偏移下不再产出
+    /// "Pleasen" / "Pleasescribe" / "subscribenscribe" 等乱字。
+    #[test]
+    fn sensevoice_truncated_please_transcribe_has_no_garbage() {
+        let _model_guard = test_model_lock();
+        let id = "sensevoice-small-gguf";
+        if !model_present(id) {
+            eprintln!("skip: {id} 未下载");
+            return;
+        }
+        let en = {
+            let bytes = include_bytes!("../../resources/test_en.wav");
+            let at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+            bytes[at..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                .collect::<Vec<f32>>()
+        };
+        init_backends();
+        for cut_ms in [4200usize, 4250, 4300] {
+            for shift_ms in [0usize, 20, 40, 60, 80, 100] {
+                let st = (3300 + shift_ms) * SR_U / 1000;
+                let en_i = cut_ms * SR_U / 1000;
+                let text = transcribe(id, "auto", "cpu", "", &en[st..en_i], SR_U).unwrap();
+                let lower = text.to_lowercase();
+                assert!(
+                    lower.contains("please") && lower.contains("transcribe"),
+                    "cut={cut_ms}ms shift=+{shift_ms}ms produced truncated garbage: {text:?}"
+                );
+            }
+        }
+        unload();
+    }
+
+    /// 回归测试：末尾 300 ms 静音补齐不会在完整英文/中文音频上凭空多出字，
+    /// 且收尾后 `shrink_idle_session` 不影响后续解码。
+    #[test]
+    fn sensevoice_trailing_pad_keeps_complete_clips_clean_and_shrink_works() {
+        let _model_guard = test_model_lock();
+        let id = "sensevoice-small-gguf";
+        if !model_present(id) {
+            eprintln!("skip: {id} 未下载");
+            return;
+        }
+        init_backends();
+        let zh = read_test_wav();
+        let en = {
+            let bytes = include_bytes!("../../resources/test_en.wav");
+            let at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+            bytes[at..]
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+                .collect::<Vec<f32>>()
+        };
+        let zh_text = transcribe(id, "auto", "cpu", "", &zh, SR_U).unwrap();
+        assert_eq!(zh_text, "语音输入法测试成功。");
+        let en_text = transcribe(id, "auto", "cpu", "", &en, SR_U).unwrap();
+        assert!(en_text.contains("quick brown fox") && en_text.contains("2026"), "got {en_text:?}");
+        // en 超过 6 s，应触发 session 重建并仍能立刻继续正常识别
+        shrink_idle_session();
+        let zh_after = transcribe(id, "auto", "cpu", "", &zh, SR_U).unwrap();
+        assert_eq!(zh_after, "语音输入法测试成功。");
+        unload();
     }
 }

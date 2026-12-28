@@ -2,76 +2,70 @@ import type { ThemeDefinition } from './types'
 import { t } from '@/i18n'
 
 /**
- * 暗色主题 — VS Code 风格
- * 低饱和度中性灰，蓝色强调，文字对比度充足
+ * Calm neutral dark theme — deep obsidian canvas, quietly lifted charcoal cards,
+ * hairline borders, crisp monochrome primary, and WCAG AA (>= 4.5:1) contrast throughout.
  */
 const dark: ThemeDefinition = {
   id: 'dark',
   get name() { return t('theme.dark') },
   isDark: true,
   previewColors: {
-    bg: '#1e1e1e',
-    sidebar: '#181818',
-    primary: '#569cd6',
-    accent: '#2d2d2d',
+    bg: '#15171c',
+    sidebar: '#15171c',
+    primary: '#e7eaef',
+    accent: '#262a33',
   },
   vars: {
-    // 基础色 — 中性灰
-    '--background': '0 0% 12%',
-    '--foreground': '0 0% 90%',
-    '--card': '0 0% 15%',
-    '--card-foreground': '0 0% 90%',
-    '--primary': '210 60% 58%',            // VS Code 蓝
-    '--primary-foreground': '0 0% 100%',
-    '--secondary': '0 0% 18%',
-    '--secondary-foreground': '0 0% 88%',
-    '--muted': '0 0% 18%',
-    '--muted-foreground': '0 0% 65%',
-    '--accent': '0 0% 20%',
-    '--accent-foreground': '0 0% 90%',
-    '--destructive': '0 60% 55%',
-    '--destructive-foreground': '0 0% 95%',
-    '--destructive-strong': '0 70% 68%',    // #1f1f1f 底 5.6:1
-    '--border': '0 0% 22%',
-    '--input': '0 0% 22%',
-    '--ring': '210 60% 58%',
+    '--background': '222 14% 9.5%',
+    '--foreground': '220 16% 93%',
+    '--card': '222 13% 13%',
+    '--card-foreground': '220 16% 93%',
+    '--primary': '220 16% 92%',
+    '--primary-foreground': '222 22% 11%',
+    '--secondary': '222 12% 17.5%',
+    '--secondary-foreground': '220 14% 90%',
+    '--muted': '222 12% 17%',
+    '--muted-foreground': '220 9% 65%',
+    '--accent': '222 12% 19%',
+    '--accent-foreground': '220 16% 93%',
+    '--destructive': '0 65% 56%',
+    '--destructive-foreground': '0 0% 98%',
+    '--destructive-strong': '0 78% 70%',
+    '--border': '222 11% 21%',
+    '--input': '222 11% 22%',
+    '--ring': '215 78% 64%',
     '--radius': '0.5rem',
 
-    // 区域色
-    '--sidebar-bg': '0 0% 10%',
-    '--sidebar-border': '0 0% 18%',
-    '--sidebar-item-active-bg': '0 0% 18%',
-    '--sidebar-item-hover-bg': '0 0% 16%',
-    '--sidebar-text': '0 0% 60%',
-    '--sidebar-text-active': '0 0% 92%',
-    '--titlebar-bg': '0 0% 10%',
-    '--titlebar-text': '0 0% 65%',
-    '--titlebar-close-hover-bg': '0 60% 50%',
+    '--sidebar-bg': '222 14% 9.5%',
+    '--sidebar-border': '222 11% 18%',
+    '--sidebar-item-active-bg': '222 12% 17%',
+    '--sidebar-item-hover-bg': '222 12% 15%',
+    '--sidebar-text': '220 9% 65%',
+    '--sidebar-text-active': '220 16% 93%',
+    '--titlebar-bg': '222 14% 9.5%',
+    '--titlebar-text': '220 9% 65%',
+    '--titlebar-close-hover-bg': '0 65% 52%',
     '--titlebar-close-hover-text': '0 0% 100%',
 
-    // 表单控件
-    '--input-bg': '0 0% 13%',
-    '--input-border': '0 0% 22%',
-    '--input-focus-border': '210 60% 58%',
-    '--input-focus-ring': '210 60% 58%',
-    '--input-placeholder': '0 0% 45%',
+    '--input-bg': '222 14% 10.5%',
+    '--input-border': '222 11% 23%',
+    '--input-focus-border': '215 78% 64%',
+    '--input-focus-ring': '215 78% 64%',
+    '--input-placeholder': '220 8% 55%',
 
-    // 层级色（规范见 .kiro/design/app-ui.md）：弱文字只用于占位符、禁用、装饰性图标；
-    // 分割线比控件边框淡一档；panel 是浅灰面板的底色
-    '--faint-foreground': '0 0% 46%',
-    '--divider': '0 0% 18%',
-    '--panel': '0 0% 14.5%',
+    '--faint-foreground': '220 8% 55%',
+    '--divider': '222 11% 18.5%',
+    '--panel': '222 13% 15.5%',
 
-    // 状态色（暗底上 success/warning/info 本身已达标，-strong 仅略提亮）
-    '--success': '120 40% 55%',
-    '--success-foreground': '0 0% 100%',
-    '--success-strong': '120 45% 62%',      // 6.6:1 → 8.0:1
-    '--warning': '40 80% 60%',
-    '--warning-foreground': '0 0% 10%',
-    '--warning-strong': '40 90% 65%',       // 8.7:1 → 10.0:1
-    '--info': '210 60% 58%',
-    '--info-foreground': '0 0% 100%',
-    '--info-strong': '210 70% 68%',         // 5.1:1 → 7.0:1
+    '--success': '152 54% 48%',
+    '--success-foreground': '222 22% 11%',
+    '--success-strong': '152 60% 58%',
+    '--warning': '38 82% 56%',
+    '--warning-foreground': '222 22% 11%',
+    '--warning-strong': '38 88% 64%',
+    '--info': '212 72% 58%',
+    '--info-foreground': '222 22% 11%',
+    '--info-strong': '212 78% 68%',
   },
 }
 

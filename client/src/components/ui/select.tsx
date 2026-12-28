@@ -62,7 +62,9 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
   ({ value, onChange, options, children, className, placeholder, disabled = false, labelledBy, menuAlign = 'stretch' }, ref) => {
     const t = useT()
     const [isOpen, setIsOpen] = useState(false)
+    const [activeIndex, setActiveIndex] = useState(-1)
     const containerRef = useRef<HTMLDivElement>(null)
+    const triggerRef = useRef<HTMLButtonElement>(null)
 
     // 如果传入了 children（原生 option），则解析它们
     const parsedOptions: SelectOption[] = options || []
@@ -89,13 +91,12 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
       }
 
       if (isOpen) {
-        // Esc 只收起列表。挂在 window 的捕获阶段：要抢在弹窗（Modal 挂在 document 上）前面，
-        // 不然在弹窗里展开下拉再按 Esc，关掉的是整个弹窗。
         const handleEscape = (event: KeyboardEvent) => {
           if (event.key !== 'Escape') return
           event.preventDefault()
           event.stopPropagation()
           setIsOpen(false)
+          triggerRef.current?.focus()
         }
         document.addEventListener('mousedown', handleClickOutside)
         window.addEventListener('keydown', handleEscape, true)
@@ -124,14 +125,61 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
     const handleSelect = (optionValue: string) => {
       onChange(optionValue)
       setIsOpen(false)
+      triggerRef.current?.focus()
+    }
+
+    const toggleOpen = () => {
+      if (disabled) return
+      setIsOpen((prev) => {
+        const next = !prev
+        if (next) {
+          const idx = parsedOptions.findIndex((opt) => opt.value === value)
+          setActiveIndex(idx >= 0 ? idx : 0)
+        }
+        return next
+      })
+    }
+
+    const handleKeyDown = (event: React.KeyboardEvent) => {
+      if (disabled || parsedOptions.length === 0) return
+      if (!isOpen) {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault()
+          const idx = parsedOptions.findIndex((opt) => opt.value === value)
+          setActiveIndex(idx >= 0 ? idx : 0)
+          setIsOpen(true)
+        }
+        return
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        setActiveIndex((prev) => (prev + 1) % parsedOptions.length)
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        setActiveIndex((prev) => (prev <= 0 ? parsedOptions.length - 1 : prev - 1))
+      } else if (event.key === 'Home') {
+        event.preventDefault()
+        setActiveIndex(0)
+      } else if (event.key === 'End') {
+        event.preventDefault()
+        setActiveIndex(parsedOptions.length - 1)
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        const target = parsedOptions[activeIndex]
+        if (target) handleSelect(target.value)
+      }
     }
 
     return (
-      <div ref={containerRef} className={cn('relative', className)}>
+      <div ref={containerRef} className={cn('relative', className)} onKeyDown={handleKeyDown}>
         {withTip(selectedOption?.title, <button
-          ref={ref as any}
+          ref={(node) => {
+            (triggerRef as React.MutableRefObject<HTMLButtonElement | null>).current = node
+            if (typeof ref === 'function') ref(node as unknown as HTMLDivElement)
+            else if (ref) (ref as React.MutableRefObject<HTMLDivElement | null>).current = node as unknown as HTMLDivElement
+          }}
           type="button"
-          onClick={() => !disabled && setIsOpen(!isOpen)}
+          onClick={toggleOpen}
           disabled={disabled}
           aria-labelledby={labelledBy}
           aria-haspopup="listbox"
@@ -165,7 +213,7 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
               menuAlign === 'end' ? 'right-0 w-max min-w-full max-w-xs' : 'w-full',
             )}
           >
-            <div ref={listRef} className="custom-scrollbar overflow-y-auto p-1" style={{ maxHeight: placement.maxHeight }}>
+            <div ref={listRef} role="listbox" aria-labelledby={labelledBy} className="custom-scrollbar overflow-y-auto p-1" style={{ maxHeight: placement.maxHeight }}>
               {parsedOptions.map((option, index) => (
                 <Fragment key={option.value}>
                   {option.group && option.group !== parsedOptions[index - 1]?.group && (
@@ -173,13 +221,18 @@ const Select = forwardRef<HTMLDivElement, SelectProps>(
                   )}
                   {withTip(option.title, <button
                     type="button"
+                    role="option"
+                    aria-selected={option.value === value}
                     onClick={() => handleSelect(option.value)}
+                    onMouseEnter={() => setActiveIndex(index)}
                     className={cn(
                       'flex w-full items-center justify-between text-left transition-colors',
                       'rounded-md px-2 py-1.5 text-sm',
                       option.value === value
-                        ? 'bg-primary/5 text-primary font-medium'
-                        : 'text-foreground hover:bg-accent',
+                        ? 'bg-accent text-foreground font-medium'
+                        : index === activeIndex
+                          ? 'bg-accent text-foreground'
+                          : 'text-foreground hover:bg-accent',
                     )}
                   >
                     <span className="min-w-0 truncate">

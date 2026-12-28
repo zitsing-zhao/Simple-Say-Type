@@ -9,6 +9,15 @@ pub fn store_get(key: String, storage: State<Storage>) -> Result<Value, String> 
 
 #[tauri::command]
 pub fn store_set(key: String, value: Value, storage: State<Storage>) -> Result<(), String> {
+    // AI keys belong in Windows Credential Manager (secrets.rs), never in this plain database.
+    let holds_key = match key.as_str() {
+        "cloudAi.apiKey" => value.as_str().is_some_and(|key| !key.trim().is_empty()),
+        "cloudAi.profiles" => value.to_string().contains("\"apiKey\":\"") && !value.to_string().contains("\"apiKey\":\"\""),
+        _ => false,
+    };
+    if holds_key {
+        return Err("API keys are saved in Windows Credential Manager".into());
+    }
     storage.set(&key, &value).map_err(|e| e.to_string())
 }
 

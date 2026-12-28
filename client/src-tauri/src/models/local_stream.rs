@@ -35,7 +35,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use transcribe_cpp::CancelToken;
 
-use super::gguf_asr;
+use super::gguf_asr::{self, DecodeOutput};
 use super::local_asr::LocalAsrResult;
 use super::local_vad;
 
@@ -44,8 +44,20 @@ const SR: usize = 16000;
 const STREAM_CHUNK_SEC: usize = 20;
 /// 两次临时识别之间至少新到这么多音频，否则不值得重跑。
 const MIN_NEW_AUDIO: usize = SR / 4;
+/// 上一轮只跑了增量 VAD（还没开始出字或停顿命中缓存）时，每到一帧新音频就检查一次
+/// 增量 VAD（<0.5 ms），不再等满 MIN_NEW_AUDIO / MIN_INTERVAL，缩短首字与停顿后恢复延迟。
+const MIN_NEW_AUDIO_IDLE: usize = SR / 8;
 /// 两次临时识别之间的最短间隔。
 const MIN_INTERVAL: Duration = Duration::from_millis(300);
+/// 首次出字前至少累计这么多未加留白的真实人声（毫秒）。
+/// Silero VAD 的 MIN_SPEECH_MS=60ms + 前后 450ms 留白会让刚开口半个音节就送进模型，
+/// SenseVoice 在 <250ms 中文起音上易把语种误判成日语假名或单字母英文（实测 64~224ms
+/// 出现 "よし。" / "さん。" / "Y." / "越。"）。`finish()` 不受此限。
+const FIRST_PARTIAL_MIN_VOICED_MS: usize = 250;
+/// 语种为 auto 且真实人声还短于此值时，如果首次推理结果落入易误判的语种（日/韩/粤）、
+/// 含假名或只有 ≤1 个有效字符，暂缓一轮等待确认：真是日语下一轮即正常上屏，
+/// 中文起音误判则下一轮翻回 zh 直接出中文，不闪假名。英文（>=2 字符）不受影响。
+const FIRST_PARTIAL_CONFIRM_VOICED_MS: usize = 600;
 /// 一次预览识别的耗时预算。超过它说明未定稿部分对这台机器来说太长了，到停顿处就切预览。
 /// 加上识别完歇的那一会儿，说出的话大约一秒内上屏。
 const TENTATIVE_BUDGET: Duration = Duration::from_millis(500);
@@ -113,20 +125,28 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 识别一段音频。抽成 trait 是为了让定稿 / 复用的逻辑能不加载模型地测。
 trait Decoder {
-    fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<String, String>;
+    fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String>;
+
+    /// 当前是否开启语种自动检测（用于首条字幕防误判闪现）。
+    fn is_auto_language(&self) -> bool {
+        true
+    }
 
     /// 给要进终稿的文字补标点（可能再识别一次），见 `gguf_asr::restore_punctuation`。
     fn finalize(&mut self, _samples: &[f32], text: String, _cancel: Option<&CancelToken>) -> Result<String, String> {
         Ok(text)
     }
+
+    /// 会话收尾或取消后回调，用来回收大块推理缓冲。单测 `FakeDecoder` 保持空操作，不碰全局模型缓存。
+    fn on_session_end(&mut self) {}
 }
 
 struct EngineDecoder(EngineArgs);
 
 impl Decoder for EngineDecoder {
-    fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<String, String> {
+    fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
         let a = &self.0;
-        gguf_asr::transcribe_cancellable(
+        gguf_asr::transcribe_cancellable_with_meta(
             &a.model_id,
             &a.language,
             &a.accelerator,
@@ -135,6 +155,10 @@ impl Decoder for EngineDecoder {
             SR,
             cancel,
         )
+    }
+
+    fn is_auto_language(&self) -> bool {
+        matches!(self.0.language.as_str(), "" | "auto")
     }
 
     fn finalize(&mut self, samples: &[f32], text: String, cancel: Option<&CancelToken>) -> Result<String, String> {
@@ -149,6 +173,10 @@ impl Decoder for EngineDecoder {
             text,
             cancel,
         )
+    }
+
+    fn on_session_end(&mut self) {
+        gguf_asr::shrink_idle_session();
     }
 }
 
@@ -177,11 +205,16 @@ struct Progress {
     preview_at: usize,
     preview_text: String,
     /// 识别过的块和结果。松键时、提前切出去的块、停顿时的整块识别都靠它复用。
-    cache: Vec<(Range<usize>, String)>,
+    cache: Vec<(Range<usize>, DecodeOutput)>,
     /// 已经补过标点的块（最近一个就够：同一时刻只有一个未定稿块）。它在 `cache` 里的文字就是终稿。
     finalized: Option<Range<usize>>,
     /// 上次推给前端的文字，没变就不再推。
     last_emitted: String,
+    /// 首条字幕暂缓确认时记住的语种/类别标签（连续两轮一致即放行）。
+    pending_first_tag: Option<String>,
+    /// 增量 Silero VAD 状态及它对应的 `committed_at` 起点（起点一变就重置）。
+    vad: local_vad::StreamingVad,
+    vad_base: usize,
     /// VAD 累计耗时，只给收尾日志用：一轮里 VAD 和识别各占多少，决定该优化哪边。
     vad_time: Duration,
     /// 真正送进模型的次数（复用缓存的不算）。用来判断这一轮的耗时是不是识别花的。
@@ -216,19 +249,19 @@ impl Progress {
         region: &[f32],
         range: Range<usize>,
         cancel: Option<&CancelToken>,
-    ) -> Result<String, String> {
-        if let Some((_, text)) = self.cache.iter().find(|(r, _)| *r == range) {
-            return Ok(text.clone());
+    ) -> Result<DecodeOutput, String> {
+        if let Some((_, out)) = self.cache.iter().find(|(r, _)| *r == range) {
+            return Ok(out.clone());
         }
-        let text = decoder.decode(&region[range.start - base..range.end - base], cancel)?;
+        let out = decoder.decode(&region[range.start - base..range.end - base], cancel)?;
         self.decodes += 1;
         let committed_at = self.committed_at;
         self.cache.retain(|(r, _)| r.end > committed_at);
         if self.cache.len() >= CACHE_CAP {
             self.cache.remove(0);
         }
-        self.cache.push((range, text.clone()));
-        Ok(text)
+        self.cache.push((range, out.clone()));
+        Ok(out)
     }
 
     /// 要进终稿的识别：识别完再补一次标点，结果写回缓存，同一块不会补第二次。
@@ -240,13 +273,13 @@ impl Progress {
         range: Range<usize>,
         cancel: Option<&CancelToken>,
     ) -> Result<String, String> {
-        let text = self.decode_chunk(decoder, base, region, range.clone(), cancel)?;
+        let out = self.decode_chunk(decoder, base, region, range.clone(), cancel)?;
         if self.finalized.as_ref() == Some(&range) {
-            return Ok(text);
+            return Ok(out.text);
         }
-        let text = decoder.finalize(&region[range.start - base..range.end - base], text, cancel)?;
+        let text = decoder.finalize(&region[range.start - base..range.end - base], out.text, cancel)?;
         if let Some(hit) = self.cache.iter_mut().find(|(r, _)| *r == range) {
-            hit.1 = text.clone();
+            hit.1.text = text.clone();
         }
         self.finalized = Some(range);
         Ok(text)
@@ -261,7 +294,7 @@ impl Progress {
         range: Range<usize>,
         cancel: &CancelToken,
         gate: &PreviewGate,
-    ) -> Result<String, String> {
+    ) -> Result<DecodeOutput, String> {
         // 先挂 busy 再看 stop，松键那边先置 stop 再看 busy（都用 SeqCst）：
         // 两边至少有一边看得到对方，不会出现「没跳过、也没被打断」的预览识别。
         gate.busy.store(true, Ordering::SeqCst);
@@ -274,23 +307,66 @@ impl Progress {
         r
     }
 
-    /// 未定稿那段按停顿切块，区间换算成绝对下标。返回（块，人声段）。
-    /// 用的是和整段识别同一套 VAD 与切块：先确认有人声，静音绝不送进模型。
+    /// 未定稿那段按停顿切块，区间换算成绝对下标。返回（块，人声段，未加留白的真实语音毫秒）。
+    /// 用的是和整段识别同一套 Silero VAD 与切块，只是流式过程中按新增 512 采样窗口增量推进。
     fn plan(
         &mut self,
         base: usize,
         region: &[f32],
-    ) -> Result<(Vec<Range<usize>>, Vec<Range<usize>>), String> {
+        include_tail: bool,
+    ) -> Result<(Vec<Range<usize>>, Vec<Range<usize>>, usize), String> {
         let t0 = Instant::now();
-        let segments = local_vad::detect_speech_segments(region, SR);
+        if base != self.vad_base {
+            self.vad.reset();
+            self.vad_base = base;
+        }
+        let snap = self.vad.detect(region, include_tail);
         self.vad_time += t0.elapsed();
-        let segments = segments?;
-        let chunks = local_vad::plan_chunks(region, &segments, STREAM_CHUNK_SEC * SR);
+        let snap = snap?;
+        let chunks = local_vad::plan_chunks(region, &snap.segments, STREAM_CHUNK_SEC * SR);
         let abs = |r: Range<usize>| r.start + base..r.end + base;
         Ok((
             chunks.into_iter().map(abs).collect(),
-            segments.into_iter().map(abs).collect(),
+            snap.segments.into_iter().map(abs).collect(),
+            snap.raw_voiced_ms,
         ))
+    }
+
+    /// 首条实时字幕是否还不稳定、应暂缓一轮等待确认。
+    /// 仅在还没有发过任何字幕、语种为 auto、话还没停且人声短于 `FIRST_PARTIAL_CONFIRM_VOICED_MS` 时生效。
+    fn hold_unstable_first_partial(
+        &mut self,
+        text: &str,
+        detected_lang: Option<&str>,
+        raw_voiced_ms: usize,
+        auto_lang: bool,
+        speech_closed: bool,
+    ) -> bool {
+        if !self.last_emitted.is_empty()
+            || text.trim().is_empty()
+            || !auto_lang
+            || speech_closed
+            || raw_voiced_ms >= FIRST_PARTIAL_CONFIRM_VOICED_MS
+        {
+            self.pending_first_tag = None;
+            return false;
+        }
+        let has_kana = text.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+        let suspect_lang = matches!(detected_lang, Some("ja" | "ko" | "yue"));
+        let tiny_text = text.chars().filter(|c| c.is_alphanumeric()).count() <= 1;
+        if !(has_kana || suspect_lang || tiny_text) {
+            self.pending_first_tag = None;
+            return false;
+        }
+        let tag = detected_lang
+            .unwrap_or(if has_kana { "kana" } else { "tiny" })
+            .to_string();
+        if self.pending_first_tag.as_deref() == Some(tag.as_str()) {
+            self.pending_first_tag = None;
+            return false;
+        }
+        self.pending_first_tag = Some(tag);
+        true
     }
 
     /// 预览的切口：`span` 里最后一个停顿，返回（切出去那块的结尾，剩下那块的开头）。
@@ -322,10 +398,20 @@ impl Progress {
         gate: &PreviewGate,
     ) -> Result<Option<String>, String> {
         let base = self.committed_at;
-        let (chunks, segments) = self.plan(base, region)?;
+        let (chunks, segments, raw_voiced_ms) = self.plan(base, region, false)?;
         let Some((open, done)) = chunks.split_last() else {
             return Ok(None);
         };
+        // 首条字幕之前至少等够 FIRST_PARTIAL_MIN_VOICED_MS 真实语音（除非这段话已经停下来了），
+        // 避免刚开口半个音节就送进模型闪现错误语种/假名，也省掉一次无效解码。
+        let speech_closed = open.end < base + region.len();
+        if self.last_emitted.is_empty()
+            && done.is_empty()
+            && !speech_closed
+            && raw_voiced_ms < FIRST_PARTIAL_MIN_VOICED_MS
+        {
+            return Ok(None);
+        }
         for chunk in done {
             let text = self.decode_final(decoder, base, region, chunk.clone(), Some(cancel))?;
             gguf_asr::append_segment_text(&mut self.committed_text, &text);
@@ -346,8 +432,8 @@ impl Progress {
             let span = self.preview_at..open.end;
             if let Some((end, next)) = Self::soft_cut(&span, &segments) {
                 // 多半刚在停顿时识别过（那时它就是尾句），直接复用
-                let text = self.decode_preview(decoder, base, region, span.start..end, cancel, gate)?;
-                gguf_asr::append_segment_text(&mut self.preview_text, &text);
+                let out = self.decode_preview(decoder, base, region, span.start..end, cancel, gate)?;
+                gguf_asr::append_segment_text(&mut self.preview_text, &out.text);
                 self.preview_at = next;
                 self.preview_cuts += 1;
             }
@@ -357,8 +443,8 @@ impl Progress {
         let stitched = self.preview_at > open.start;
         let decodes_before = self.decodes;
         let t0 = Instant::now();
-        let tail_text = if tail.is_empty() {
-            String::new()
+        let tail_out = if tail.is_empty() {
+            DecodeOutput::default()
         } else if stitched {
             self.decode_preview(decoder, base, region, tail.clone(), cancel, gate)?
         } else {
@@ -372,10 +458,9 @@ impl Progress {
         }
 
         let mut shown = self.preview_text.clone();
-        gguf_asr::append_segment_text(&mut shown, &tail_text);
+        gguf_asr::append_segment_text(&mut shown, &tail_out.text);
         // 停下来了（这一轮没有新的人声、这段话后面已经有静音）：补一次整块识别，
         // 字幕换成准的版本，预览从块尾接着切。松键时终稿直接复用这次的结果。
-        let speech_closed = open.end < base + region.len();
         // 没切过预览时整块已经识别过，这里只是趁停顿把标点补上（多数模型什么都不做）。
         if !decoded_now && speech_closed {
             let whole = self.decode_final(decoder, base, region, open.clone(), Some(cancel))?;
@@ -389,6 +474,15 @@ impl Progress {
 
         let mut display = self.committed_text.clone();
         gguf_asr::append_segment_text(&mut display, &shown);
+        if self.hold_unstable_first_partial(
+            &display,
+            tail_out.language.as_deref(),
+            raw_voiced_ms,
+            decoder.is_auto_language(),
+            speech_closed,
+        ) {
+            return Ok(None);
+        }
         if display == self.last_emitted {
             return Ok(None);
         }
@@ -402,7 +496,7 @@ impl Progress {
         let base = self.committed_at;
         let mut text = std::mem::take(&mut self.committed_text);
         if !region.is_empty() {
-            for chunk in self.plan(base, region)?.0 {
+            for chunk in self.plan(base, region, true)?.0 {
                 let part = self.decode_final(decoder, base, region, chunk, None)?;
                 gguf_asr::append_segment_text(&mut text, &part);
             }
@@ -427,6 +521,8 @@ struct StreamStats {
     /// 录音期间跑了几轮（含识别结果没变、没推前端的轮次）。
     ticks: u32,
     partials: u32,
+    /// Session start to the first caption, in milliseconds (0 = no caption was shown).
+    first_partial_ms: u128,
     /// 各轮耗时之和与最大值（VAD + 识别）。
     tick_ms_total: u128,
     tick_ms_max: u128,
@@ -473,16 +569,24 @@ fn worker_loop_with_stats(
     }
     let mut decoded_len = 0usize;
     let mut next_allowed = Instant::now();
+    let mut last_tick_decoded = false;
     let mut stats = StreamStats::default();
+    let started = Instant::now();
     // 上一轮取音频的时刻：它之后到的声音最早也要这一轮才上屏
     let mut last_snap: Option<Instant> = None;
 
     loop {
         // 等到「新音频够多且到了间隔」或者「收尾 / 取消」
+        let min_new = if last_tick_decoded {
+            MIN_NEW_AUDIO
+        } else {
+            MIN_NEW_AUDIO_IDLE
+        };
         let region = {
             let mut input = shared.input.lock().map_err(|e| e.to_string())?;
             loop {
                 if input.canceled {
+                    gguf_asr::shrink_idle_session();
                     return Err(gguf_asr::ABORTED.into());
                 }
                 if input.finishing {
@@ -490,7 +594,7 @@ fn worker_loop_with_stats(
                 }
                 let now = Instant::now();
                 let len = input.samples.len();
-                let enough = len >= decoded_len + MIN_NEW_AUDIO;
+                let enough = len >= decoded_len + min_new;
                 if enough && now >= next_allowed {
                     decoded_len = len;
                     break Some(input.samples[progress.committed_at.min(len)..].to_vec());
@@ -510,6 +614,7 @@ fn worker_loop_with_stats(
         let Some(region) = region else { break };
 
         let t0 = Instant::now();
+        let decodes_before = progress.decodes;
         stats.ticks += 1;
         let gate = PreviewGate { stop: &shared.stop_preview, busy: &shared.preview_busy };
         match progress.tick(&mut decoder, &region, &cancel, &gate) {
@@ -523,6 +628,7 @@ fn worker_loop_with_stats(
                     stats.lag_samples += 1;
                 }
                 if stats.partials == 1 {
+                    stats.first_partial_ms = started.elapsed().as_millis();
                     diag::log(
                         "local/stream",
                         "first_partial",
@@ -546,23 +652,32 @@ fn worker_loop_with_stats(
         }
         last_snap = Some(t0);
         let spent = t0.elapsed();
+        last_tick_decoded = progress.decodes != decodes_before;
         stats.tick_ms_total += spent.as_millis();
         stats.tick_ms_max = stats.tick_ms_max.max(spent.as_millis());
-        // 歇这一轮耗时的一半：推理最多占约三分之二，给别的程序留出余量（见文件头）
-        let rest = if legacy { spent } else { spent / 2 };
-        next_allowed = Instant::now() + rest.max(MIN_INTERVAL);
+        // 真正跑了 ASR 推理才歇这一轮耗时的一半（不少于 MIN_INTERVAL）；
+        // 仅跑了增量 VAD（<1 ms）时不再白睡 300 ms，避免拖慢首字和停顿后恢复。
+        if last_tick_decoded {
+            let rest = if legacy { spent } else { spent / 2 };
+            next_allowed = Instant::now() + rest.max(MIN_INTERVAL);
+        } else {
+            next_allowed = Instant::now();
+        }
     }
 
     let (total_len, region) = {
         let input = shared.input.lock().map_err(|e| e.to_string())?;
         if input.canceled {
+            decoder.on_session_end();
             return Err(gguf_asr::ABORTED.into());
         }
         let len = input.samples.len();
         (len, input.samples[progress.committed_at.min(len)..].to_vec())
     };
     let t0 = Instant::now();
-    let text = progress.finish(&mut decoder, &region)?;
+    let text = progress.finish(&mut decoder, &region);
+    decoder.on_session_end();
+    let text = text?;
     stats.final_ms = t0.elapsed().as_millis();
     stats.vad_ms = progress.vad_time.as_millis();
     stats.preview_cuts = progress.preview_cuts;
@@ -571,12 +686,13 @@ fn worker_loop_with_stats(
         "local/stream",
         "finish",
         &format!(
-            "session={} audio_sec={:.1} ticks={} partials={} tick_ms_avg={} tick_ms_max={} \
+            "session={} audio_sec={:.1} ticks={} partials={} first_partial_ms={} tick_ms_avg={} tick_ms_max={} \
              vad_ms={} lag_ms_avg={} lag_ms_max={} preview_cuts={} consolidations={} final_ms={}",
             id,
             total_len as f64 / SR as f64,
             stats.ticks,
             stats.partials,
+            stats.first_partial_ms,
             stats.avg_tick_ms(),
             stats.tick_ms_max,
             stats.vad_ms,
@@ -737,9 +853,12 @@ mod tests {
     }
 
     impl Decoder for FakeDecoder {
-        fn decode(&mut self, samples: &[f32], _cancel: Option<&CancelToken>) -> Result<String, String> {
+        fn decode(&mut self, samples: &[f32], _cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
             self.calls.push(samples.len());
-            Ok(format!("[{}]", samples.len()))
+            Ok(DecodeOutput {
+                text: format!("[{}]", samples.len()),
+                language: None,
+            })
         }
     }
 
@@ -790,7 +909,7 @@ mod tests {
         #[derive(Default)]
         struct Punct(FakeDecoder, usize);
         impl Decoder for Punct {
-            fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<String, String> {
+            fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
                 self.0.decode(samples, cancel)
             }
             fn finalize(&mut self, _: &[f32], text: String, _: Option<&CancelToken>) -> Result<String, String> {
@@ -983,6 +1102,7 @@ mod tests {
     #[test]
     #[ignore]
     fn local_stream_bench() {
+        let _model_guard = gguf_asr::test_model_lock();
         if let Ok(dir) = std::env::var("SAYIT_TEST_MODELS_DIR") {
             crate::models::downloader::set_custom_models_dir(Some(dir.into()));
         }
@@ -1097,6 +1217,7 @@ mod tests {
     #[test]
     #[ignore]
     fn local_stream_recordings() {
+        let _model_guard = gguf_asr::test_model_lock();
         if let Ok(dir) = std::env::var("SAYIT_TEST_MODELS_DIR") {
             crate::models::downloader::set_custom_models_dir(Some(dir.into()));
         }
@@ -1194,11 +1315,12 @@ mod tests {
             eprintln!("[bench] {model_id} {pattern} batch : {batch}\n[bench] {model_id} {pattern} stream: {text}");
         }
         eprintln!(
-            "[bench] {model_id} {pattern} {}s: ticks={} partials={} tick_avg={}ms tick_max={}ms vad_total={}ms \
+            "[bench] {model_id} {pattern} {}s: ticks={} partials={} first_partial={}ms tick_avg={}ms tick_max={}ms vad_total={}ms \
              lag_avg={}ms lag_max={}ms cuts={} consolidations={} final={}ms wait={}ms chars={}",
             audio.len() / SR,
             s.ticks,
             s.partials,
+            s.first_partial_ms,
             s.avg_tick_ms(),
             s.tick_ms_max,
             s.vad_ms,
@@ -1218,6 +1340,7 @@ mod tests {
     #[test]
     #[ignore]
     fn local_stream_real_model_matches_batch() {
+        let _model_guard = gguf_asr::test_model_lock();
         if let Ok(dir) = std::env::var("SAYIT_TEST_MODELS_DIR") {
             crate::models::downloader::set_custom_models_dir(Some(dir.into()));
         }
@@ -1275,6 +1398,202 @@ mod tests {
         } else {
             assert!(!streamed.trim().is_empty());
         }
+        gguf_asr::unload();
+    }
+
+    /// 纯单测（不加载模型）：首条字幕在语音不足 250 ms 时不解码；
+    /// 语种自动检测在短音频上闪现日语假名时暂缓一轮，翻回中文后直接出中文，
+    /// 真正连续两轮日语则正常放行，英文立刻上屏且后续中英混说不受限。
+    #[test]
+    fn first_partial_guards_short_voiced_audio_and_unstable_japanese_flash() {
+        struct ScriptedDecoder {
+            steps: std::collections::VecDeque<DecodeOutput>,
+            auto_lang: bool,
+            calls: usize,
+        }
+        impl Decoder for ScriptedDecoder {
+            fn decode(&mut self, _: &[f32], _: Option<&CancelToken>) -> Result<DecodeOutput, String> {
+                self.calls += 1;
+                Ok(self.steps.pop_front().unwrap_or_default())
+            }
+            fn is_auto_language(&self) -> bool {
+                self.auto_lang
+            }
+        }
+
+        let zh = speech();
+        let (stop, busy) = (AtomicBool::new(false), AtomicBool::new(false));
+        let gate = PreviewGate { stop: &stop, busy: &busy };
+        let cancel = CancelToken::new();
+
+        // 1. 800 ms 时只有 ~64 ms 真实语音（<250 ms）：跳过解码，不闪字，finish 仍能识别
+        let mut p = Progress::default();
+        let mut d = ScriptedDecoder {
+            steps: vec![DecodeOutput { text: "好。".into(), language: Some("zh".into()) }].into(),
+            auto_lang: true,
+            calls: 0,
+        };
+        assert_eq!(p.tick(&mut d, &zh[..800 * SR / 1000], &cancel, &gate).unwrap(), None);
+        assert_eq!(d.calls, 0, "真实语音不足 250 ms 时不应浪费推理");
+        assert_eq!(p.finish(&mut d, &zh[..800 * SR / 1000]).unwrap(), "好。");
+
+        // 2. 1000 ms（~288 ms 真实语音）若误判成日语假名：暂缓一轮；下一轮 1100 ms 翻回中文直接上屏
+        let mut p = Progress::default();
+        let mut d = ScriptedDecoder {
+            steps: vec![
+                DecodeOutput { text: "よし。".into(), language: Some("ja".into()) },
+                DecodeOutput { text: "语音。".into(), language: Some("zh".into()) },
+                DecodeOutput { text: "语音 hello。".into(), language: Some("en".into()) },
+            ]
+            .into(),
+            auto_lang: true,
+            calls: 0,
+        };
+        assert_eq!(p.tick(&mut d, &zh[..1000 * SR / 1000], &cancel, &gate).unwrap(), None);
+        assert_eq!(
+            p.tick(&mut d, &zh[..1100 * SR / 1000], &cancel, &gate).unwrap(),
+            Some("语音。".into())
+        );
+        // 首条字幕已出后，后续中英混说立刻更新，不受首条保护逻辑限制
+        assert_eq!(
+            p.tick(&mut d, &zh[..1300 * SR / 1000], &cancel, &gate).unwrap(),
+            Some("语音 hello。".into())
+        );
+
+        // 3. 真正说日语：连续两轮都判为 ja，第二轮正常放行
+        let mut p = Progress::default();
+        let mut d = ScriptedDecoder {
+            steps: vec![
+                DecodeOutput { text: "よし。".into(), language: Some("ja".into()) },
+                DecodeOutput { text: "よろしくお願いします。".into(), language: Some("ja".into()) },
+            ]
+            .into(),
+            auto_lang: true,
+            calls: 0,
+        };
+        assert_eq!(p.tick(&mut d, &zh[..1000 * SR / 1000], &cancel, &gate).unwrap(), None);
+        assert_eq!(
+            p.tick(&mut d, &zh[..1100 * SR / 1000], &cancel, &gate).unwrap(),
+            Some("よろしくお願いします。".into())
+        );
+
+        // 4. 英文（>=2 字符）立刻上屏，不额外多等一轮
+        let mut p = Progress::default();
+        let mut d = ScriptedDecoder {
+            steps: vec![DecodeOutput { text: "The quick.".into(), language: Some("en".into()) }].into(),
+            auto_lang: true,
+            calls: 0,
+        };
+        assert_eq!(
+            p.tick(&mut d, &zh[..1000 * SR / 1000], &cancel, &gate).unwrap(),
+            Some("The quick.".into())
+        );
+    }
+
+    /// 真实模型回归测试：中文多个起音点流式推送时首条字幕不再闪现日语假名或单字母英文，
+    /// 同时英文与中英混说保持正常。
+    #[test]
+    fn real_model_chinese_first_partial_never_flashes_japanese_and_mixed_works() {
+        let _model_guard = gguf_asr::test_model_lock();
+        let model_id = "sensevoice-small-gguf";
+        if !gguf_asr::model_is_downloaded(model_id) {
+            eprintln!("skip: {model_id} 未下载");
+            return;
+        }
+        gguf_asr::init_backends();
+        let zh = speech();
+        let en = speech_en();
+        let zh_pk = zh.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        let zh_norm: Vec<f32> = zh.iter().map(|s| s * (0.5 / zh_pk)).collect();
+        let has_kana = |s: &str| s.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+        let (stop, busy) = (AtomicBool::new(false), AtomicBool::new(false));
+        let gate = PreviewGate { stop: &stop, busy: &busy };
+        let cancel = CancelToken::new();
+
+        // 覆盖原声以及此前稳定复现 "よし。" / "さん。" 的两个中文词起音切片
+        for (name, clip) in [
+            ("zh_orig", &zh[..]),
+            ("zh_shurufa", &zh_norm[1050 * SR / 1000..]),
+            ("zh_chenggong", &zh_norm[2150 * SR / 1000..]),
+        ] {
+            let mut p = Progress::default();
+            let mut d = EngineDecoder(EngineArgs {
+                model_id: model_id.into(),
+                language: "auto".into(),
+                accelerator: "cpu".into(),
+                gpu_device: String::new(),
+            });
+            let mut first_partial: Option<String> = None;
+            let mut end = SR / 5;
+            while end <= clip.len() {
+                if let Some(text) = p.tick(&mut d, &clip[..end], &cancel, &gate).unwrap() {
+                    if first_partial.is_none() {
+                        first_partial = Some(text);
+                        break;
+                    }
+                }
+                end += SR / 5;
+            }
+            let first = first_partial.unwrap_or_else(|| p.finish(&mut d, clip).unwrap());
+            assert!(
+                !has_kana(&first),
+                "{name} first partial flashed Japanese kana: {first:?}"
+            );
+            assert!(
+                first.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+                "{name} first partial was not Chinese: {first:?}"
+            );
+        }
+
+        // 英文流式首条应立即出英文、不含假名
+        {
+            let mut p = Progress::default();
+            let mut d = EngineDecoder(EngineArgs {
+                model_id: model_id.into(),
+                language: "auto".into(),
+                accelerator: "cpu".into(),
+                gpu_device: String::new(),
+            });
+            let mut first_en = None;
+            let mut end = SR / 5;
+            while end <= en.len() {
+                if let Some(text) = p.tick(&mut d, &en[..end], &cancel, &gate).unwrap() {
+                    first_en = Some(text);
+                    break;
+                }
+                end += SR / 5;
+            }
+            let first = first_en.expect("English streaming should emit a first partial");
+            assert!(!has_kana(&first), "English first partial had kana: {first:?}");
+            assert!(
+                first.to_ascii_lowercase().contains("quick") || first.to_ascii_lowercase().contains("the"),
+                "English first partial unexpected: {first:?}"
+            );
+        }
+
+        // 中英混说（中文后接英文）应同时识别出中文和英文
+        let mut mixed = zh_norm.clone();
+        mixed.extend(std::iter::repeat(0.0f32).take(SR / 2));
+        mixed.extend_from_slice(&en[..3 * SR]);
+        let mut p = Progress::default();
+        let mut d = EngineDecoder(EngineArgs {
+            model_id: model_id.into(),
+            language: "auto".into(),
+            accelerator: "cpu".into(),
+            gpu_device: String::new(),
+        });
+        let mut end = SR / 2;
+        while end < mixed.len() {
+            let region = &mixed[p.committed_at.min(end)..end];
+            let _ = p.tick(&mut d, region, &cancel, &gate).unwrap();
+            end += SR / 2;
+        }
+        let region = &mixed[p.committed_at.min(mixed.len())..];
+        let final_mixed = p.finish(&mut d, region).unwrap();
+        assert!(
+            final_mixed.contains("输入法测试成功") && final_mixed.to_lowercase().contains("lazy dog"),
+            "mixed zh+en failed: {final_mixed:?}"
+        );
         gguf_asr::unload();
     }
 }

@@ -1,7 +1,9 @@
 [package]
-name = "sayit"
-version = "0.3.0"
-authors = ["Liu Qianglong", "Claude"]
+name = "simple-say-type"
+version = "0.1.0"
+# Adapted from SayIt (https://github.com/crosswk/SayIt) by Liu Qianglong and contributors.
+authors = ["Liu Qianglong", "Claude", "Ziqing Zhao"]
+license = "AGPL-3.0-only"
 edition = "2021"
 
 [build-dependencies]
@@ -50,6 +52,7 @@ silero-vad-crs = { version = "=0.4.0", features = ["auto"] }
 # Windows：
 # dynamic-backends：各计算后端编成可 dlopen 的模块（隐含 shared，libtranscribe
 # 本身也是 DLL），运行时按 CPU 指令集挑最优的 ggml-cpu-* 模块。
+# Simple Say Type 默认只编 CPU 后端（安装包小、不用装 Vulkan SDK）。上游的 vulkan 说明留作参考：
 # vulkan：一个 API 覆盖 NVIDIA / AMD / Intel / 核显，没有就自动回落 CPU。
 #   构建需要 Vulkan SDK（编 SPIR-V shader）：装完要新开终端，VULKAN_SDK 不会进已运行的 shell。
 # 不带 CUDA：官方 CUDA 包 226 MB，Vulkan 已覆盖同样的硬件。
@@ -57,7 +60,7 @@ silero-vad-crs = { version = "=0.4.0", features = ["auto"] }
 [target.'cfg(windows)'.dependencies.transcribe-cpp]
 version = "0.1.3"
 default-features = false
-features = ["dynamic-backends", "vulkan"]
+features = ["dynamic-backends"]
 
 # macOS：metal + 静态链接。不开 dynamic-backends，就不会产出要随包分发、逐个签名的
 # dylib，build.rs 的暂存步骤也自然跳过（拿不到 DEP_TRANSCRIBE_CPP_RUNTIME_DIR）。
@@ -89,6 +92,7 @@ rubato = "5"
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Globalization",
+  "Win32_Security_Credentials",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Accessibility",
@@ -101,6 +105,8 @@ windows = { version = "0.58", features = [
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
+  # SafeArrayDestroy：读 UIA RuntimeId，插入前核对焦点还是不是录音开始时那个输入框
+  "Win32_System_Ole",
   "Win32_Graphics_Gdi",
   "Win32_Devices_FunctionDiscovery",
   "Win32_UI_Shell_PropertiesSystem",

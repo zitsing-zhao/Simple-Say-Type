@@ -2,6 +2,7 @@
 // 所有工作模式（服务器 / 云 API / 本地）共享此接口
 
 import type { ActiveAppContext, TextContext } from '../../types/appContext'
+import type { PolishOptions } from '../polish/contract'
 import type { ClientRuntimeInfo } from '../../types/appApi'
 import type { AiConfigSnapshot, AiPolicy } from './aiPolicy'
 import type { ClientAiConfig } from './selectionAi'
@@ -89,6 +90,8 @@ export interface StartOptions {
   /** Frozen selection-edit credentials for this run only. Never serialize to logs or history. */
   selectionAiConfig?: ClientAiConfig | null
   systemPrompt?: string
+  /** Plain dictation: how to polish it. When set, clientAiPolish builds the prompt itself. */
+  polish?: PolishOptions
   disableAi?: boolean
   /** 录音未达到该时长时只做识别，不调用 AI。0 / undefined = 不设门槛。 */
   aiMinDurationSec?: number
@@ -106,6 +109,8 @@ export interface StartOptions {
    * 用户损失不大。语音翻译超时就等于整次白说，所以它给得更长。
    */
   aiTimeoutMs?: number
+  /** true = aiTimeoutMs is a hard limit and does not grow with the text length. */
+  aiTimeoutFixed?: boolean
   /**
    * 语音翻译的目标语言（BCP 47）。给了它，整理结果「看起来没翻译」时会加一句更严格的要求重试一次
    * （见 voiceActions/untranslated.ts）。只有翻译带它。

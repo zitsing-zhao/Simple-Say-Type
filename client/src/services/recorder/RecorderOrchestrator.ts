@@ -8,6 +8,9 @@ import { aiProcessingAllowanceMs } from '../transcription/aiTimeout'
 import { getRuntimeServerAiSource } from '../transcription/serverAiSource'
 import { getServerAiAvailability, takeServerAiToast } from '../transcription/serverAiAvailability'
 import { loadSelectionAiConfig } from '../transcription/selectionAi'
+import { VOICE_EDIT_PROMPT } from '../transcription/lightPrompts'
+import { detectWritingContext, parseVocabulary, POLISH_STYLE_KEY, POLISH_TIMEOUT_MS, VOCABULARY_KEY, type AiProviderId, type PolishOptions, type PolishStyle } from '../polish'
+import { hasApiKey } from '../secrets'
 import { open as shellOpen } from '@tauri-apps/plugin-shell'
 import {
   defaultVoiceActionSettings,
@@ -54,7 +57,7 @@ import {
   stopInsertionTargetTracking,
 } from '../textInsertion'
 import { applyTextTransforms } from '../textPostProcess'
-import type { ActiveAppContext } from '../../types/appContext'
+import type { ActiveAppContext, TextContext } from '../../types/appContext'
 import type { ClientRuntimeInfo } from '../../types/appApi'
 import { OverlayService, type FailureRecovery } from './OverlayService'
 import { PasteService, type ProbeResult } from './PasteService'
@@ -111,6 +114,9 @@ type StateTransition =
   | ['recording', 'processing']
   | ['recording', 'idle']
   | ['processing', 'idle']
+
+/** Wait before the second and last look for a selection when voice edit starts. */
+const SELECTION_RETRY_MS = 300
 
 const VALID_TRANSITIONS: StateTransition[] = [
   ['idle', 'recording'],
@@ -189,8 +195,13 @@ interface ResetToIdleOptions {
 
 
 
+/** Keep listening this long after the stop key. 100 ms still clipped word endings; 200 ms and more caught the next word. */
+const CAPTURE_TAIL_MS = 150
+
 export class RecorderOrchestrator {
   private state: RecorderState = 'idle'
+  /** Not private: flow tests set it to 0 so they do not wait in real time. */
+  captureTailMs = CAPTURE_TAIL_MS
   /** 本次录音的运行期数据（模块 6）。字段的复位时机与原来逐字段写时完全一致。 */
   private readonly run = new RunState()
   private onStateChange: ((s: RecorderState) => void) | null = null
@@ -691,7 +702,7 @@ export class RecorderOrchestrator {
     // 语音翻译 / 随便问：和免提一样，短按开始、再短按结束；设成单键时还能按住说、松开就停
     // （松开走 voice-action-up，和免提键共用 handleHandsFreeUp）。设了快捷键就是开启；
     // 这里再判一次，是为了挡住快捷键刚清空、Rust 还没来得及注销的那一下。
-    const onVoiceAction = (intent: Exclude<VoiceIntent, 'dictate'>, payload: unknown) => {
+    const onVoiceAction = (intent: 'translate' | 'ask', payload: unknown) => {
       if (this.pttSuppressed) {
         addRuntimeEvent('info', 'ptt', `event:${intent} ignored`, { ignoreReason: 'ptt_suppressed' })
         return
@@ -704,11 +715,21 @@ export class RecorderOrchestrator {
       addRuntimeEvent('info', 'ptt', `event:${intent} accepted`, this.getPTTEventContext(payload))
       this.handleHandsFreeDown(intent, payload)
     }
+    // Rust only sends this when an edit shortcut is set.
+    bridge.onToggleEdit((payload) => {
+      if (this.pttSuppressed) {
+        addRuntimeEvent('info', 'ptt', 'event:edit ignored', { ignoreReason: 'ptt_suppressed' })
+        return
+      }
+      addRuntimeEvent('info', 'ptt', 'event:edit accepted', this.getPTTEventContext(payload))
+      this.handleHandsFreeDown('edit', payload)
+    })
     bridge.onToggleTranslate((payload) => onVoiceAction('translate', payload))
     bridge.onToggleAsk((payload) => onVoiceAction('ask', payload))
     bridge.onVoiceActionUp((payload) => {
       if (payload.event === 'toggle-translate') this.handleHandsFreeUp('translate', payload)
       else if (payload.event === 'toggle-ask') this.handleHandsFreeUp('ask', payload)
+      else if (payload.event === 'toggle-edit') this.handleHandsFreeUp('edit', payload)
     })
 
     // 答案卡上的来源链接。只放行 http(s)：链接来自模型的回答，不能把任意协议交给系统打开。
@@ -813,6 +834,9 @@ export class RecorderOrchestrator {
       injectHotwords,
       noiseSuppression,
       handsFreeHoldTipShown,
+      tapToToggle,
+      polishStyle,
+      vocabulary,
     ] = await Promise.all([
       // macOS：老版本存的 WebKit deviceId 顺手换成 CoreAudio UID（其他平台原样读出）
       migrateSelectedMicToNative(),
@@ -830,6 +854,9 @@ export class RecorderOrchestrator {
       getSetting('injectHotwordsToPrompt', false),
       getSetting('micNoiseSuppression', true),
       getSetting('handsFreeHoldTipShown', false),
+      getSetting('tapToToggle', true),
+      getSetting<PolishStyle | null>(POLISH_STYLE_KEY, null),
+      getSetting<unknown>(VOCABULARY_KEY, null),
     ])
 
     this.settings = {
@@ -847,6 +874,9 @@ export class RecorderOrchestrator {
       contextSelectionEditPrompt: normalizeContextSelectionEditPrompt(contextSelectionEditPrompt),
       appPromptRules,
       streamingDisplay: Boolean(streamingDisplay),
+      tapToToggle: Boolean(tapToToggle),
+      polishStyle: polishStyle === 'raw' || polishStyle === 'light' || polishStyle === 'smart' ? polishStyle : null,
+      vocabulary: parseVocabulary(vocabulary),
     }
     this.holdTipShown = Boolean(handsFreeHoldTipShown)
     this.userStats = userStats
@@ -1556,23 +1586,59 @@ export class RecorderOrchestrator {
    * 这一步会盖掉用户的原文，所以只要拿不准就不动：没读全、AI 没改成、选区里有图片、
    * 或者说话这会儿用户已经点到别处去了（免提模式下很常见）。
    */
-  private async selectionHoldReason(app: ActiveAppContext | null | undefined, editApplied: boolean): Promise<string | null> {
+  private async selectionHoldReason(
+    app: ActiveAppContext | null | undefined,
+    editApplied: boolean,
+    /** Voice edit: replace only when the same selection is confirmed. Any doubt keeps the text as it is. */
+    strict = false,
+  ): Promise<string | null> {
     if (app?.selectionUnreadable) return 'selection_unreadable'
     const selection = app?.textContext
-    if (!app || !selection?.selectedText) return null
+    if (!app || !selection?.selectedText) return strict ? 'selection_moved' : null
     if (!editApplied) return 'selection_failed'
     if (selection.selectionHasObjects) return 'selection_has_objects'
     try {
       const now = (await this.readRecordingContext(true)).appContext as unknown as ActiveAppContext | null
       // 切到了别的窗口时读不到原来那个，插入本来就是按原窗口送过去的，照旧
-      if (!now || now.hwnd !== app.hwnd) return null
+      if (!now || now.hwnd !== app.hwnd) return strict ? 'selection_moved' : null
       if (now.textContextDiag?.result === 'empty') return 'selection_moved'
-      if (!now.textContext) return null
+      if (!now.textContext) return strict ? 'selection_moved' : null
       return usableTextContext(now.textContext)?.selectedText === selection.selectedText ? null : 'selection_moved'
     } catch (error) {
       addRuntimeEvent('warn', 'recorder', 'Could not re-check the selection before replacing it', { error: String(error) })
-      return null
+      return strict ? 'selection_moved' : null
     }
+  }
+
+  /** Why this recording must not start, as a message for the user. null = go ahead. */
+  private async startRefusal(
+    intent: VoiceIntent,
+    app: ActiveAppContext | null,
+    textContext: TextContext | null,
+    captureFailed: boolean,
+  ): Promise<{ reason: string; message: string } | null> {
+    if (app?.isPassword) return { reason: 'password_field', message: t('recorder.passwordField') }
+    if (intent !== 'edit') return null
+    if (captureFailed) return { reason: 'selection_not_read', message: t('recorder.editNoSelection') }
+    if (app?.textContext?.selectionTruncated || app?.selectionUnreadable) {
+      return { reason: 'selection_too_long', message: t('recorder.editTooLong') }
+    }
+    if (!textContext?.selectedText) return { reason: 'no_selection', message: t('recorder.editNoSelection') }
+    if (textContext.selectionHasObjects) return { reason: 'selection_has_objects', message: t('recorder.editHasObjects') }
+    const provider = await getSetting<AiProviderId>('cloudAi.provider', 'groq')
+    const ready = await hasApiKey(provider).catch(() => false)
+    if (!ready) return { reason: 'no_ai', message: t('recorder.editNeedsKey') }
+    return null
+  }
+
+  /** Undo the start of a recording that was refused before the microphone opened. */
+  private refuseStart(runId: number, refusal: { reason: string; message: string }) {
+    if (!this.isRunCurrent(runId)) return
+    addRuntimeEvent('warn', 'recorder', 'Recording refused', { runId, reason: refusal.reason })
+    this.discardAfterStart = false
+    this.finishRun(runId)
+    this.overlayService.showError(refusal.message)
+    this.resetToIdle({ keepOverlay: true })
   }
 
   /**
@@ -1708,7 +1774,7 @@ export class RecorderOrchestrator {
     this.overlayService.setModeLabel(
       intent === 'translate'
         ? t('overlay.modeTranslate', { language: languageName(this.voiceActions.translate.targetLanguage, getLocale()) })
-        : intent === 'ask' ? t('overlay.modeAsk') : '',
+        : intent === 'ask' ? t('overlay.modeAsk') : intent === 'edit' ? t('overlay.modeEdit') : '',
     )
     // 先给用户即时视觉反馈；overlay 不聚焦，因此后续原生上下文捕获仍指向原目标窗口。
     // 首次 WebView 已在启动空闲期预热，正常情况下这里只剩一次轻量 show + emit。
@@ -1732,11 +1798,19 @@ export class RecorderOrchestrator {
     //   翻译 —— 一律不读，翻的是说出来的话。
     const contextFeatureOn = intent === 'ask'
       ? this.voiceActions.ask.useSelection
-      : intent === 'dictate' && this.settings.contextAwareWriting
-    const contextAiOn = intent === 'ask' ? true : this.settings.aiEnabled
+      : intent === 'edit' || (intent === 'dictate' && this.settings.contextAwareWriting)
+    const contextAiOn = intent === 'ask' || intent === 'edit' ? true : this.settings.aiEnabled
     const includeTextContext = contextFeatureOn && contextAiOn
     try {
-      const recordingContext = await this.readRecordingContext(includeTextContext)
+      let recordingContext = await this.readRecordingContext(includeTextContext)
+      const firstLook = recordingContext.appContext as unknown as ActiveAppContext | null
+      if (intent === 'edit' && !firstLook?.isPassword && !firstLook?.textContext?.selectedText) {
+        // Chromium and Electron build their accessibility tree on the first query, so the first
+        // look at a freshly started browser finds no selection. Look once more before refusing.
+        await new Promise((resolve) => setTimeout(resolve, SELECTION_RETRY_MS))
+        if (!this.isRunCurrent(runId)) return
+        recordingContext = await this.readRecordingContext(includeTextContext)
+      }
       activeAppContext = recordingContext.appContext as unknown as ActiveAppContext
       this.run.cachedProbeResult = recordingContext.probe as unknown as ProbeResult
       addRuntimeEvent('info', 'recorder', 'Insertion probe cached at recording start', {
@@ -1764,11 +1838,17 @@ export class RecorderOrchestrator {
       usable: textContext,
     })
     if (activeAppContext) {
-      if (intent === 'dictate' && selectionIsUnreadable(activeAppContext.textContext)) activeAppContext.selectionUnreadable = true
+      if ((intent === 'dictate' || intent === 'edit') && selectionIsUnreadable(activeAppContext.textContext)) activeAppContext.selectionUnreadable = true
       if (textContext) activeAppContext.textContext = textContext
       else delete activeAppContext.textContext
     }
     this.run.currentActiveAppContext = activeAppContext
+
+    const refusal = await this.startRefusal(intent, activeAppContext, textContext, recordingContextFailed)
+    if (refusal) {
+      this.refuseStart(runId, refusal)
+      return
+    }
 
     this.run.currentPromptResolution = resolvePromptRouting({
       appContext: activeAppContext,
@@ -1788,6 +1868,12 @@ export class RecorderOrchestrator {
         systemPrompt: renderTranslatePrompt(this.voiceActions.translate.promptTemplate, target),
         summary: `Translate -> ${target}`,
       }
+    } else if (intent === 'edit') {
+      this.run.currentPromptResolution = {
+        ...this.run.currentPromptResolution,
+        systemPrompt: VOICE_EDIT_PROMPT,
+        summary: 'Voice edit',
+      }
     } else if (intent === 'dictate' && textContext) {
       this.run.currentPromptResolution = {
         ...this.run.currentPromptResolution,
@@ -1797,6 +1883,22 @@ export class RecorderOrchestrator {
           this.settings.contextSelectionEditPrompt,
         ),
         summary: `${this.run.currentPromptResolution.summary} | Text context: ${textContext.selectedText ? 'selection' : 'caret'}`,
+      }
+    }
+    // Plain dictation is polished by style. The category is worked out here, on this PC, and is the
+    // only thing about the target app that goes into the request.
+    const polish: PolishOptions | undefined = intent === 'dictate' && !textContext && this.settings.polishStyle
+      ? {
+        style: this.settings.polishStyle,
+        context: detectWritingContext(activeAppContext),
+        vocabulary: this.settings.vocabulary,
+      }
+      : undefined
+    if (polish) {
+      this.run.currentPromptResolution = {
+        ...this.run.currentPromptResolution,
+        systemPrompt: '', // built from the recognised text, see preparePolish
+        summary: `Polish: ${polish.style}, ${polish.context}`,
       }
     }
     // 原来这里另发一条 'Text context captured'，但它不在落盘白名单里，sayit.log 里从来看不到；
@@ -1866,7 +1968,8 @@ export class RecorderOrchestrator {
     // 翻译一定要调 AI（不受 AI 整理开关和短语音门槛管：那两个是给润色定的）。由服务器还是本机调用，
     // 要等连上服务器、知道它有没有 AI 之后才定（translateUsesServerAi），见下面 Promise.all 之后。
     // 随便问的 AI 调用不走这条整理链路，识别这一段要的是原话，所以整理必须关掉。
-    const runAiEnabled = intent === 'translate' ? true : intent === 'ask' ? false : this.settings.aiEnabled
+    const runAiEnabled = intent === 'translate' || intent === 'edit' ? true : intent === 'ask' ? false
+      : polish ? polish.style !== 'raw' : this.settings.aiEnabled
     // 选中文字后说的是指令，「翻译成英文」一秒多就说完了，不能按「太短，不用整理」跳过
     const runAiMinDurationSec = intent === 'dictate' && !textContext?.selectedText ? this.settings.aiMinDurationSec : 0
     this.run.currentAiConfig = {
@@ -1887,12 +1990,17 @@ export class RecorderOrchestrator {
     const selectionAiConfigPromise = intent === 'translate'
       // 选的服务读不出来就跟随当前 AI，不让一次读设置失败把整次录音拖垮
       ? loadAiProfileConfig(this.voiceActions.translate.profileId).catch(() => null)
-      : intent === 'dictate' && this.settings.aiEnabled
+      : intent === 'edit' || (intent === 'dictate' && this.settings.aiEnabled)
         ? loadSelectionAiConfig(textContext)
         : Promise.resolve(null)
 
     // 选区只给口述的「选区编辑」用；随便问自己在 processAskResult 里取，不交给识别/整理链路
-    const providerTextContext = intent === 'dictate' ? textContext : undefined
+    // Voice edit sends the selection only: the text around it never leaves this PC.
+    const providerTextContext = intent === 'edit' && textContext
+      ? { ...textContext, textBefore: '', textAfter: '' }
+      : intent === 'dictate' ? textContext : undefined
+    // Polish is optional, so it gets a short hard limit and then the recognised text goes in.
+    // An edit has no useful fallback, so it keeps the longer, length-based limit.
     const promptOpts = this.run.currentPromptResolution
       ? {
         runId,
@@ -1907,6 +2015,7 @@ export class RecorderOrchestrator {
         hotwords: this.settings.hotwords.length > 0 ? this.settings.hotwords : undefined,
         language: this.settings.language || undefined,
         streamingDisplay: this.settings.streamingDisplay,
+        ...(polish && { polish, aiTimeoutMs: POLISH_TIMEOUT_MS, aiTimeoutFixed: true }),
         ...(intent === 'translate' && {
           aiTimeoutMs: TRANSLATE_AI_TIMEOUT_MS,
           translateTarget: this.voiceActions.translate.targetLanguage,
@@ -1924,6 +2033,7 @@ export class RecorderOrchestrator {
         hotwords: this.settings.hotwords.length > 0 ? this.settings.hotwords : undefined,
         language: this.settings.language || undefined,
         streamingDisplay: this.settings.streamingDisplay,
+        ...(polish && { polish, aiTimeoutMs: POLISH_TIMEOUT_MS, aiTimeoutFixed: true }),
         ...(intent === 'translate' && {
           aiTimeoutMs: TRANSLATE_AI_TIMEOUT_MS,
           translateTarget: this.voiceActions.translate.targetLanguage,
@@ -2219,6 +2329,10 @@ export class RecorderOrchestrator {
     this.clearListeningStartWait()
     this.overlayService.stopListeningTicker()
     addRuntimeEvent('info', 'recorder', 'Recording stopped')
+
+    // The last syllable is often still being spoken, or still in the audio buffers, when the key is
+    // pressed. Esc still cancels during this wait: the check after stopCapture catches it.
+    if (this.captureTailMs > 0 && !this.run.micLost) await new Promise<void>((resolve) => setTimeout(resolve, this.captureTailMs))
 
     try { await stopCapture() } catch (error) {
       addRuntimeEvent('error', 'recorder', 'Failed to stop audio capture', { error: String(error) })
@@ -2566,6 +2680,10 @@ export class RecorderOrchestrator {
     }
     if (!this.holdTipShown) this.holdTipPending = true
     const heldMs = typeof payload.heldMs === 'number' ? payload.heldMs : 0
+    if (heldMs < HANDS_FREE_HOLD_MS && !this.settings.tapToToggle) {
+      this.discardShortTap(heldMs)
+      return
+    }
     if (heldMs < HANDS_FREE_HOLD_MS) {
       addRuntimeEvent('info', 'ptt', 'hands_free short press; keep recording', { heldMs })
       return
@@ -2588,6 +2706,17 @@ export class RecorderOrchestrator {
       return
     }
     addRuntimeEvent('info', 'ptt', 'hands_free hold release ignored', { heldMs, ignoreReason: 'state_not_recording', recorderState: this.state })
+  }
+
+  /** Strict hold-to-talk: a tap is too short to hold speech, so drop it without a trace. */
+  private discardShortTap(heldMs: number) {
+    addRuntimeEvent('info', 'ptt', 'short press discarded', { heldMs, recorderState: this.state })
+    this.handsFreeMode = false
+    if (this.state === 'recording') {
+      void this.cancelRecording(this.activeRunId, { showCanceled: false, reason: 'system_shortcut' })
+    } else if (this.startRecordingLock) {
+      this.discardAfterStart = true
+    }
   }
 
   /** Ctrl + Win 按着时又按了别的键。Rust 每次按下最多报一次，松开事件照常会来。 */
@@ -2884,7 +3013,7 @@ export class RecorderOrchestrator {
       return
     }
 
-    const holdReason = await this.selectionHoldReason(appContext, selectedEditWasApplied)
+    const holdReason = await this.selectionHoldReason(appContext, selectedEditWasApplied, context.intent === 'edit')
     if (!this.isRunCurrent(runId)) return
     if (holdReason) {
       addRuntimeEvent('warn', 'recorder', 'Selection left untouched; showing the result card', { runId, holdReason })

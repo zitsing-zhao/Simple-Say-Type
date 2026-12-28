@@ -45,7 +45,10 @@ fn lang_from_primary_id(primary_id: u16) -> Lang {
 }
 
 /// 系统显示语言。取不到时按英文处理（英文是更安全的默认：看不懂中文的人更多）。
+///
+/// Simple Say Type is English-only, so nothing decides native text by this any more.
 #[cfg(windows)]
+#[allow(dead_code)]
 pub fn system_ui_lang() -> Lang {
     use windows::Win32::Globalization::GetUserDefaultUILanguage;
 

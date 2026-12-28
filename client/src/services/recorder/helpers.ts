@@ -44,7 +44,9 @@ export type MicLevel = 'muted' | 'low' | 'voiced'
  * 再小的非零采样也是真实存在的输入，只能归为声音偏低，不能提示「未检测到声音」。 */
 export const MIC_NO_SIGNAL_PEAK_THRESHOLD = 0
 /** 有非零信号但 RMS（0..1）低于此值时，视为「声音偏低」（离得远 / 说太小声）。 */
-export const MIC_LOW_RMS_THRESHOLD = 0.008
+// Measured with SenseVoice: speech peaking at 0.02-0.1 of full scale is recognised as well as loud speech
+// (bundled test_zh.wav has an RMS of 0.0033). Speech only started to get lost below a peak of about 0.018.
+export const MIC_LOW_RMS_THRESHOLD = 0.002
 
 /**
  * 按本帧的 RMS 与峰值分级：

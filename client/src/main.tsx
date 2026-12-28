@@ -1,8 +1,7 @@
-﻿import { startWebviewKeyboardFallback } from './services/webviewKeyboardFallback'
+import { startWebviewKeyboardFallback } from './services/webviewKeyboardFallback'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
-import { HashRouter } from 'react-router-dom'
-import App from './App'
+import SimpleApp from './simple/SimpleApp'
 import './index.css'
 import { addRuntimeEvent } from './services/debugLog'
 import { initRuntimeConfig } from './services/runtimeConfig'
@@ -40,9 +39,7 @@ async function bootstrap() {
   await initProviderFromStore()
   void startWebviewKeyboardFallback()
   ReactDOM.createRoot(document.getElementById('root')!).render(
-    <HashRouter>
-      <App />
-    </HashRouter>,
+    <SimpleApp />,
   )
 }
 

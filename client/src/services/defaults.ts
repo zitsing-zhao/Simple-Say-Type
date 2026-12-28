@@ -23,7 +23,7 @@ export const DEFAULTS: Record<string, unknown> = {
   'ui.language': 'auto', // 可选: 'auto'（跟随系统）| 'zh-CN' | 'en'
 
   // ── 工作模式 ──
-  workMode: 'server', // 可选: 'server' | 'cloud_api' | 'local'
+  workMode: 'local', // 可选: 'server' | 'cloud_api' | 'local'
 
   // ── 快捷键 ──
   // 按住说话。旧单键保持 DOM code；组合键使用物理 code 格式，如 'ControlLeft+MetaLeft' 或 'ControlLeft+KeyK'。
@@ -37,9 +37,18 @@ export const DEFAULTS: Record<string, unknown> = {
   // 0.2.8 起独立的「按住说话」键并入免提键（按住免提键说话、松开即停，固定开着）：恒为空串（= 不监听），
   // Rust 不再读存量值、启动时把它清空。别再给它默认键 —— 界面上已经没有地方改它了。
   shortcutPTT: '',
-  shortcutHandsFree: 'AltRight', // 免提模式。默认右 Alt 单键。也支持组合键格式如 'Control+Shift+S'
+  // Simple Say Type：默认右 Ctrl。右 Alt 是 SayIt 的默认键，两个应用同时开着会一起响应。
+  shortcutHandsFree: 'ControlRight', // 免提模式。也支持组合键格式如 'Control+Shift+S'
   // AI 整理总开关。留空 = 不注册，避免升级时意外占用用户已有的全局组合键。
   shortcutToggleAi: '',
+  // 选中文字后按住说话，用说的修改它。要有 AI 密钥。
+  shortcutEdit: 'ControlLeft+MetaLeft',
+  // true = tap to start, tap again to finish; holding and letting go also works. false = hold only.
+  tapToToggle: true,
+  // raw | light | smart. AI gets about 2 s, then the recognised text is inserted.
+  polishStyle: 'smart',
+  vocabulary: [],
+  handsFreeHoldTipShown: true,
   // 语音翻译 / 随便问。只收组合键；设了就是开启，留空 = 关闭（没有单独的开关）。
   shortcutTranslate: '',
   shortcutAsk: '',
@@ -79,7 +88,7 @@ export const DEFAULTS: Record<string, unknown> = {
   // 下面这四个是**运行时生效的那一份**，录音链路、历史重跑、诊断页、反馈上报都只认它们。
   // 它们由「AI 服务」页在启用/保存时整份写入，不要在别处单独改其中一个
   // （历史 bug：切了模型但地址和密钥还是上一家的）。
-  'cloudAi.provider': 'deepseek', // 可选: 'deepseek' | 'openai_compat' | 'doubao' | 'qwen' | 'mimo' | 'ollama'
+  'cloudAi.provider': 'groq', // 可选: 'deepseek' | 'openai_compat' | 'doubao' | 'qwen' | 'mimo' | 'ollama'
   'cloudAi.apiUrl': '',
   'cloudAi.apiKey': '',
   'cloudAi.model': '',
@@ -129,7 +138,7 @@ export const DEFAULTS: Record<string, unknown> = {
   'localAsr.model': '',
   // GGUF 引擎的计算后端偏好。'auto' = 有 GPU 用 GPU、没有自动用 CPU。
   // 没装 GPU 加速包的机器永远是 CPU，这个值不影响功能，只影响速度。
-  'localAsr.accelerator': 'auto', // 可选: 'auto' | 'cpu' | 'gpu'
+  'localAsr.accelerator': 'cpu', // 可选: 'auto' | 'cpu' | 'gpu'
   // 多显卡机器上指定用哪张卡。空串 = 交给引擎自动挑（独显优先）。
   // 值是 GgufDevice.id（后端报的 PCI 总线 id，拿不到时回落成 "kind:name"），
   // **不是** registry 索引 —— 索引会随驱动更新变动，存索引等于让用户的选择
@@ -160,7 +169,7 @@ export const DEFAULTS: Record<string, unknown> = {
   // ── 流式实时显示 ──
   // 打开后，支持流式的 ASR 模型（豆包、千问实时）在识别阶段会把实时文字显示在悬浮窗上。
   // 识别完成后文本仍会照常交给 AI 处理。可选: true | false
-  streamingDisplayEnabled: false,
+  streamingDisplayEnabled: true,
 
   // ── 热词注入 AI 提示词 ──
   // 打开后，AI 整理时会收到你的热词表，帮助纠正/保留专有名词。默认关闭。可选: true | false
@@ -173,13 +182,13 @@ export const DEFAULTS: Record<string, unknown> = {
   // autoCheckUpdate 在界面上已经没有开关了（更新是必走的：后台下载 + 用户点击或退出时安装）。
   // 这里保留默认值与读取，是给更新链路自己出故障时留一条不用发新版的止血通道
   // （0.0.8 那次更新器把用户锁在死循环里，当时只能靠这个开关关掉）。
-  autoCheckUpdate: true, // 是否检查更新。可选: true | false
+  autoCheckUpdate: false, // 是否检查更新。可选: true | false
   // 已下载待安装的更新包 { version, filePath, sha512 }。Rust 侧退出时会读它做兜底安装。
   pendingUpdate: null,
   // 看过的最后一张「新功能」卡片的版本号，见 features/whatsNew/whatsNew.ts
   whatsNewSeenVersion: '',
-  historyEnabled: true, // 保存历史记录（文本+录音）。关闭后不再保存新记录，适合共享电脑。可选: true | false
-  audioRetentionEnabled: true, // 保留录音文件。可选: true | false
+  historyEnabled: false, // 保存历史记录（文本+录音）。关闭后不再保存新记录，适合共享电脑。可选: true | false
+  audioRetentionEnabled: false, // 保留录音文件。可选: true | false
   audioRetentionDays: -1, // 录音保留天数。可选: 7 | 30 | 90 | -1（永久）
   logRetentionDays: 30, // 日志保留天数。可选: 7 | 15 | 30 | 90
 
@@ -205,7 +214,8 @@ export const DEFAULTS: Record<string, unknown> = {
 
   // ── 文本后处理（不依赖 AI 的客户端文本规范化）──
   textPostProcess: {
-    autoSegment: true, // 智能分段（仅极速模式生效），默认开启
+    // Off: it adds blank lines to raw text, and a line break can submit in terminals.
+    autoSegment: false, // 智能分段（仅极速模式生效），默认开启
     normalizeNumbers: true, // 数字规范化：百分之/小数/分之/结构化整数，默认开启
     stripTrailingPunctuation: false, // 去除句末标点
     punctuationToSpace: false, // 标点符号替换为空格

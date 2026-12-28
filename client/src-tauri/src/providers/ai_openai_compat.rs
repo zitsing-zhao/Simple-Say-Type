@@ -9,10 +9,20 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SCOPE: &str = "ai/openai-compat";
+/// Cap raw HTTP response reads so a misbehaving OpenAI-compatible server cannot exhaust memory.
+const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
-/// 共享客户端（带 User-Agent，缺了会被 nginx/WAF 网关拦成 403，见 `http_client`）
+/// Dedicated HTTP client with redirects disabled so API keys in Authorization or custom headers
+/// can never be forwarded to another host via 3xx redirects.
 fn http() -> &'static reqwest::Client {
-    super::http_client::shared()
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(super::http_client::USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("failed to build non-redirecting AI HTTP client")
+    })
 }
 
 /// 一份「通吃」的关闭思考参数。
@@ -89,13 +99,19 @@ fn thinking_overrides(config: &AiProviderConfig) -> Option<serde_json::Value> {
             .then(|| serde_json::json!({ "reasoning_effort": "low" }));
     }
 
-    if is_strict_openai_host(&config.api_url) {
-        return config
-            .model
-            .trim()
-            .to_ascii_lowercase()
-            .starts_with("gpt-6")
-            .then(|| serde_json::json!({ "reasoning_effort": "none" }));
+    if config.provider == "openrouter" || is_openrouter_api_url(&config.api_url) {
+        return Some(serde_json::json!({ "reasoning": { "effort": "none" } }));
+    }
+
+    if is_strict_openai(config) {
+        let lower = config.model.trim().to_ascii_lowercase();
+        if lower.starts_with("gpt-6") {
+            return Some(serde_json::json!({ "reasoning_effort": "none" }));
+        }
+        if lower.starts_with("o3") || lower.starts_with("o4") {
+            return Some(serde_json::json!({ "reasoning_effort": "low" }));
+        }
+        return None;
     }
 
     Some(disable_thinking_overrides())
@@ -119,6 +135,10 @@ fn is_deepseek_api_url(api_url: &str) -> bool {
     host_of(api_url).is_some_and(|host| host == "api.deepseek.com")
 }
 
+fn is_openrouter_api_url(api_url: &str) -> bool {
+    host_of(api_url).is_some_and(|host| host == "openrouter.ai" || host.ends_with(".openrouter.ai"))
+}
+
 /// OpenAI 官方 / Azure OpenAI —— 对未知请求字段一律 400 的那一类端点。
 fn is_strict_openai_host(api_url: &str) -> bool {
     host_of(api_url).is_some_and(|host| {
@@ -126,6 +146,10 @@ fn is_strict_openai_host(api_url: &str) -> bool {
             || host.ends_with(".openai.azure.com")
             || host.ends_with(".cognitiveservices.azure.com")
     })
+}
+
+fn is_strict_openai(config: &AiProviderConfig) -> bool {
+    config.provider == "openai" || is_strict_openai_host(&config.api_url)
 }
 
 /// 把 overrides 合并进请求体。顶层同名字段**整体覆盖**，不做深合并 —— 深合并会让
@@ -186,6 +210,16 @@ fn forced_thinking_overrides() -> serde_json::Value {
     })
 }
 
+fn forced_thinking_overrides_for(config: &AiProviderConfig) -> serde_json::Value {
+    if config.provider == "openrouter" || is_openrouter_api_url(&config.api_url) {
+        return serde_json::json!({ "reasoning": { "effort": "low" } });
+    }
+    if is_strict_openai(config) {
+        return serde_json::json!({ "reasoning_effort": "low" });
+    }
+    forced_thinking_overrides()
+}
+
 /// 模型名一眼能认出「始终思考」的那几个。
 ///
 /// 只为省掉一次注定失败的往返（否则用户在设置页点「测试」会先吃一个 400）。
@@ -213,11 +247,15 @@ fn forced_thinking_error(body: &str) -> bool {
     if body.contains("始终思考") || body.contains("不支持关闭思考") {
         return true;
     }
-    // 英文/其它网关的等价说法
+    // 英文/其它网关的等价说法（含 OpenRouter 强制思考模型）
     let lower = body.to_ascii_lowercase();
     lower.contains("does not support disabling thinking")
         || lower.contains("thinking cannot be disabled")
         || (lower.contains("reasoning_effort") && lower.contains("low"))
+        || (lower.contains("reasoning")
+            && (lower.contains("mandatory")
+                || lower.contains("cannot be disabled")
+                || (lower.contains("does not support") && lower.contains("none"))))
 }
 
 /// 这个 400 是不是我们注入的思考参数引起的 —— 返回被点名的那个字段名。
@@ -239,6 +277,7 @@ pub(super) struct ChatHttpResponse {
     pub(super) status: reqwest::StatusCode,
     pub(super) summary: String,
     pub(super) body: String,
+    body_truncated: bool,
 }
 
 /// 发送失败和读响应体失败要分开报：前者是网络/DNS/TLS，后者是连接中途断了，
@@ -276,7 +315,7 @@ fn initial_param_fixes(config: &AiProviderConfig) -> ParamFixes {
         return fixes;
     }
     ParamFixes {
-        max_completion_tokens: is_strict_openai_host(&config.api_url),
+        max_completion_tokens: is_strict_openai(config),
         drop_temperature: false,
     }
 }
@@ -381,6 +420,22 @@ fn opencode_session_id() -> &'static str {
     ID.get_or_init(|| format!("sayit-{}", uuid::Uuid::new_v4()))
 }
 
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    limit: usize,
+) -> Result<(String, bool), reqwest::Error> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            let remaining = limit.saturating_sub(buf.len());
+            buf.extend_from_slice(&chunk[..remaining]);
+            return Ok((String::from_utf8_lossy(&buf).into_owned(), true));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok((String::from_utf8_lossy(&buf).into_owned(), false))
+}
+
 async fn send_chat_raw(
     url: &str,
     config: &AiProviderConfig,
@@ -408,12 +463,15 @@ async fn send_chat_raw(
 
     let status = resp.status();
     let summary = diag::http_summary(status, resp.headers());
-    let body = resp.text().await.map_err(ChatHttpError::ReadBody)?;
+    let (body, body_truncated) = read_bounded_body(resp, MAX_RESPONSE_BYTES)
+        .await
+        .map_err(ChatHttpError::ReadBody)?;
 
     Ok(ChatHttpResponse {
         status,
         summary,
         body,
+        body_truncated,
     })
 }
 
@@ -459,7 +517,7 @@ pub(super) async fn send_chat_with_thinking_fallback(
     //   · 「这个模型不能关思考」→ 换成最低强度（去掉参数会落到 max，反而更慢）
     //   · 「不认识这个字段」    → 一个都不发
     let (fallback, reason) = if forced_thinking_error(&resp.body) {
-        (Some(forced_thinking_overrides()), "forced_thinking".to_string())
+        (Some(forced_thinking_overrides_for(config)), "forced_thinking".to_string())
     } else if let Some(field) = rejected_thinking_field(&resp.body, &overrides) {
         (None, format!("unknown_field={}", field))
     } else {
@@ -501,6 +559,129 @@ pub(super) async fn send_chat_with_thinking_fallback(
     Ok(retried)
 }
 
+fn build_polish_body(
+    model: &str,
+    sys_prompt: &str,
+    user_content: &str,
+    output_chars: usize,
+) -> serde_json::Value {
+    serde_json::json!({
+        "model": model,
+        "stream": false,
+        "temperature": 0.2,
+        "max_tokens": polish_max_tokens(output_chars),
+        "messages": [
+            { "role": "system", "content": sys_prompt },
+            { "role": "user", "content": user_content },
+        ]
+    })
+}
+
+fn strip_urls(input: &str) -> String {
+    static FOR_URL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static URL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let for_url = FOR_URL_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\s+for url \([^)]*\)").expect("valid for-url regex")
+    });
+    let url = URL_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\bhttps?://[^\s)\]]+").expect("valid url regex")
+    });
+    let step1 = for_url.replace_all(input, "");
+    url.replace_all(&step1, "[url]").into_owned()
+}
+
+fn contains_request_text(haystack_lower: &str, sensitive: &[&str]) -> bool {
+    for raw in sensitive {
+        let trimmed = raw.trim();
+        let chars: Vec<char> = trimmed.chars().collect();
+        if chars.len() < 4 {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if haystack_lower.contains(&lower) {
+            return true;
+        }
+        // Catch partial echoes of longer dictation or prompt text.
+        if chars.len() >= 16 {
+            let mut offset = 0usize;
+            while offset + 16 <= chars.len() {
+                let slice: String = chars[offset..offset + 16].iter().collect();
+                let slice_trimmed = slice.trim();
+                if slice_trimmed.chars().count() >= 12
+                    && haystack_lower.contains(&slice_trimmed.to_ascii_lowercase())
+                {
+                    return true;
+                }
+                offset += 8;
+            }
+        }
+    }
+    false
+}
+
+/// Remove API keys, common bearer/token patterns, URLs, and any echoed request text from error text.
+fn redact_secrets_and_text(raw: &str, api_key: &str, request_texts: &[&str]) -> String {
+    static BEARER_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static TOKEN_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let bearer_re = BEARER_RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{4,}").expect("valid bearer regex")
+    });
+    let token_re = TOKEN_RE.get_or_init(|| {
+        regex::Regex::new(r"\b(?:sk|gsk|pk|rk|or|key)[-_][A-Za-z0-9._-]{6,}\b")
+            .expect("valid token regex")
+    });
+
+    let mut out = raw.to_string();
+    for secret in [api_key, api_key.trim()] {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[redacted]");
+        }
+    }
+    out = bearer_re.replace_all(&out, "Bearer [redacted]").into_owned();
+    out = token_re.replace_all(&out, "[redacted]").into_owned();
+    out = strip_urls(&out);
+
+    let lower = out.to_ascii_lowercase();
+    if contains_request_text(&lower, request_texts) {
+        return "[error detail omitted]".to_string();
+    }
+    diag::truncate(&out, 200)
+}
+
+/// Extract safe error metadata from an HTTP error body without ever echoing keys or request text.
+fn safe_error_excerpt(body: &str, api_key: &str, request_texts: &[&str]) -> String {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return format!("non-JSON error body ({} bytes)", body.len());
+    };
+
+    let err_obj = json.get("error").and_then(|v| v.as_object());
+    let root_obj = json.as_object();
+    let mut parts: Vec<String> = Vec::new();
+
+    let scalar = |obj: &serde_json::Map<String, serde_json::Value>, key: &str| -> Option<String> {
+        match obj.get(key)? {
+            serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            serde_json::Value::Number(n) => Some(n.to_string()),
+            serde_json::Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    };
+
+    for key in ["code", "type", "message", "msg"] {
+        let value = err_obj
+            .and_then(|obj| scalar(obj, key))
+            .or_else(|| root_obj.and_then(|obj| scalar(obj, key)));
+        if let Some(val) = value {
+            parts.push(format!("{}={}", key, val));
+        }
+    }
+
+    if parts.is_empty() {
+        return format!("body_bytes={}", body.len());
+    }
+    redact_secrets_and_text(&parts.join(" "), api_key, request_texts)
+}
+
 /// 调用 OpenAI 兼容接口进行文本校对
 pub async fn polish(
     text: &str,
@@ -523,30 +704,39 @@ pub async fn polish(
     let user_content = wrap_user_text(text, text_context);
     let output_chars = expected_output_chars(text, text_context).max(output_chars_hint.unwrap_or(0));
 
+    let mut sensitive_texts: Vec<&str> = vec![text];
+    if let Some(sp) = system_prompt {
+        if !sp.trim().is_empty() {
+            sensitive_texts.push(sp);
+        }
+    }
+    if let Some(ctx) = text_context {
+        if !ctx.selected_text.trim().is_empty() {
+            sensitive_texts.push(&ctx.selected_text);
+        }
+        if !ctx.text_before.trim().is_empty() {
+            sensitive_texts.push(&ctx.text_before);
+        }
+        if !ctx.text_after.trim().is_empty() {
+            sensitive_texts.push(&ctx.text_after);
+        }
+    }
+
     // 思考参数不写在这里：由 send_chat_with_thinking_fallback 合并进来，
     // 这样被端点拒绝时它手上还有一份「干净的 body」可以直接重试。
-    let base_body = serde_json::json!({
-        "model": config.model,
-        "temperature": 0.2,
-        "max_tokens": polish_max_tokens(output_chars),
-        "messages": [
-            { "role": "system", "content": sys_prompt },
-            { "role": "user", "content": user_content },
-        ]
-    });
+    let base_body = build_polish_body(&config.model, sys_prompt, &user_content, output_chars);
 
     let start = Instant::now();
 
-    // 只记长度和模型，不记待校对的文本本身
+    // 只记供应商、模型与长度，绝不记文本、密钥或地址
     diag::log(
         SCOPE,
         "start",
         &format!(
-            "provider={} model={} chars={} url={}",
+            "provider={} model={} chars={}",
             config.provider,
             config.model,
             text.chars().count(),
-            url
         ),
     );
 
@@ -562,12 +752,18 @@ pub async fn polish(
         ChatHttpError::Send(e) => diag::fail(
             SCOPE,
             "http_send",
-            format!("HTTP request failed: {}", describe_reqwest_error(&e)),
+            format!(
+                "HTTP request failed: {}",
+                redact_secrets_and_text(&describe_reqwest_error(&e), &config.api_key, &sensitive_texts)
+            ),
         ),
         ChatHttpError::ReadBody(e) => diag::fail(
             SCOPE,
             "read_body",
-            format!("Failed to read response: {}", e),
+            format!(
+                "Failed to read response: {}",
+                redact_secrets_and_text(&strip_urls(&e.to_string()), &config.api_key, &sensitive_texts)
+            ),
         ),
     })?;
 
@@ -576,7 +772,20 @@ pub async fn polish(
         status,
         summary: http_summary,
         body: body_text,
+        body_truncated,
     } = resp;
+
+    if status.is_redirection() {
+        return Err(diag::fail(
+            SCOPE,
+            "http_redirect",
+            format!(
+                "API returned redirect {} [{}]; redirects are disabled",
+                status.as_u16(),
+                http_summary,
+            ),
+        ));
+    }
 
     if !status.is_success() {
         return Err(diag::fail(
@@ -586,7 +795,18 @@ pub async fn polish(
                 "API returned error {} [{}]: {}",
                 status,
                 http_summary,
-                diag::truncate(&body_text, 200)
+                safe_error_excerpt(&body_text, &config.api_key, &sensitive_texts),
+            ),
+        ));
+    }
+
+    if body_truncated {
+        return Err(diag::fail(
+            SCOPE,
+            "response_too_large",
+            format!(
+                "Response exceeded size limit ({} bytes) [{}]",
+                MAX_RESPONSE_BYTES, http_summary,
             ),
         ));
     }
@@ -596,10 +816,10 @@ pub async fn polish(
             SCOPE,
             "parse_json",
             format!(
-                "Failed to parse response: {} [{}] response excerpt: {}",
+                "Failed to parse response: {} [{}] body_bytes={}",
                 e,
                 http_summary,
-                diag::truncate(&body_text, 200)
+                body_text.len(),
             ),
         )
     })?;
@@ -620,21 +840,24 @@ pub async fn polish(
         ));
     }
 
-    // 取不到内容就回落成原文。这是**静默失败**：用户看到有字、以为校对生效了，
-    // 实际上 AI 那一步等于没跑。必须留证，否则「AI 好像没起作用」永远查不下去。
+    // 取不到内容时返回空串，由前端统一按 empty_output 回落（普通口述回落 PreparedPolish.text，
+    // 选区编辑保留原选区，绝不把口述指令当成正文回写）。
     let result_text = match extract_chat_completion_text(&data) {
         Some(t) => t,
         None => {
             diag::log(
                 SCOPE,
-                "no_content_fallback_to_input",
+                "no_content_empty_output",
                 &format!(
-                    "Response contained no usable content; returned the original text [{}] {}",
+                    "Response contained no usable content [{}] {}",
                     http_summary,
                     diag::describe_json(&body_text)
                 ),
             );
-            text.to_string()
+            return Ok(AiResult {
+                text: String::new(),
+                elapsed_ms,
+            });
         }
     };
 
@@ -646,7 +869,7 @@ pub async fn polish(
             SCOPE,
             "empty_after_strip_thinking",
             &format!(
-                "Output was empty after removing the reasoning block; returned the original text model={} raw_chars={}",
+                "Output was empty after removing the reasoning block model={} raw_chars={}",
                 config.model,
                 result_text.chars().count()
             ),
@@ -656,11 +879,7 @@ pub async fn polish(
     }
 
     Ok(AiResult {
-        text: if cleaned.is_empty() {
-            text.to_string()
-        } else {
-            cleaned
-        },
+        text: cleaned,
         elapsed_ms,
     })
 }
@@ -673,17 +892,9 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
     let system_prompt = "Reply with OK only. Do not output anything else.";
     let user_prompt = "Connection test";
 
-    // max_tokens 不能贴着 "OK" 两个字省：
-    //   1) 有网关直接规定下限 —— 实测某内网 LiteLLM 网关上的 gpt-5 系模型给 10 会返回
-    //      HTTP 500 `integer_below_min_value ... Expected a value >= 16`，看起来像服务坏了，
-    //      其实是我们把上限压得太低；
-    //   2) 推理型模型会先花掉一部分 output token 想事情，额度太小时 content 是空的，
-    //      测试就会显示「连接成功，回复：(空)」，等于白测。
-    // 曾经是 64。改成 512 是因为**强制思考的模型**（智谱 GLM-5.3 那一档）连最低强度
-    // 也要先想一轮，64 个 token 基本全花在 reasoning 上、content 什么都不剩 ——
-    // 那种「连上了但回复是空的」比报错更难判断。max_tokens 只是上限，不按它计费。
     let base_body = serde_json::json!({
         "model": config.model,
+        "stream": false,
         "temperature": 0,
         "max_tokens": 512,
         "messages": [
@@ -708,6 +919,20 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
     let elapsed_ms = start.elapsed().as_millis() as u64;
 
     match result {
+        Ok(resp) if resp.status.is_redirection() => TestResult {
+            ok: false,
+            message: diag::fail(
+                "ai/openai-compat-test",
+                "http_redirect",
+                format!(
+                    "API returned redirect {} [{}]; redirects are disabled",
+                    resp.status.as_u16(),
+                    resp.summary
+                ),
+            ),
+            elapsed_ms,
+            detail: format!("Model: {}", config.model),
+        },
         Ok(resp) if resp.status.is_success() => {
             let data: serde_json::Value =
                 serde_json::from_str(&resp.body).unwrap_or(serde_json::Value::Null);
@@ -745,38 +970,44 @@ pub async fn test_connection(config: &AiProviderConfig) -> TestResult {
                     "API returned {} [{}]: {}",
                     resp.status,
                     resp.summary,
-                    diag::truncate(&resp.body, 100)
+                    safe_error_excerpt(&resp.body, &config.api_key, &[])
                 ),
             ),
             elapsed_ms,
-            detail: format!("Model: {}\nRequest URL: {}", config.model, url),
+            detail: format!("Model: {}", config.model),
         },
         Err(ChatHttpError::Send(e)) => TestResult {
             ok: false,
             message: diag::fail(
                 "ai/openai-compat-test",
                 "http_send",
-                format!("Connection failed: {}", describe_reqwest_error(&e)),
+                format!(
+                    "Connection failed: {}",
+                    redact_secrets_and_text(&describe_reqwest_error(&e), &config.api_key, &[])
+                ),
             ),
             elapsed_ms,
-            detail: format!("Model: {}\nRequest URL: {}", config.model, url),
+            detail: format!("Model: {}", config.model),
         },
         Err(ChatHttpError::ReadBody(e)) => TestResult {
             ok: false,
             message: diag::fail(
                 "ai/openai-compat-test",
                 "read_body",
-                format!("Failed to read response: {}", e),
+                format!(
+                    "Failed to read response: {}",
+                    redact_secrets_and_text(&strip_urls(&e.to_string()), &config.api_key, &[])
+                ),
             ),
             elapsed_ms,
-            detail: format!("Model: {}\nRequest URL: {}", config.model, url),
+            detail: format!("Model: {}", config.model),
         },
     }
 }
 
-/// Convert reqwest errors into concise diagnostic details.
+/// Convert reqwest errors into concise diagnostic details (without leaking full URLs).
 pub(super) fn describe_reqwest_error(e: &reqwest::Error) -> String {
-    let raw = format!("{}", e);
+    let raw = strip_urls(&format!("{}", e));
     if e.is_timeout() {
         return "Request timed out; check the network connection and API URL".to_string();
     }
@@ -1267,7 +1498,7 @@ mod tests {
     fn unknown_endpoints_get_the_catch_all_set() {
         // 这一档是整个改动的理由：在此之前这些端点一个字段都不发，模型默认思考就关不掉。
         for (provider, url) in [
-            ("openai_compat", "https://openrouter.ai/api/v1"),
+            ("openai_compat", "https://custom-gateway.example.com/v1"),
             ("openai_compat", "http://192.168.1.10:3000/v1"),
             ("doubao", "https://ark.cn-beijing.volces.com/api/v3"),
         ] {
@@ -1285,6 +1516,231 @@ mod tests {
                 url
             );
         }
+    }
+
+    #[test]
+    fn openai_provider_sets_max_completion_tokens_and_reasoning_effort() {
+        let luna = config("openai", "https://api.openai.com/v1", "gpt-6-luna");
+        assert!(initial_param_fixes(&luna).max_completion_tokens);
+        let luna_overrides = thinking_overrides(&luna).expect("gpt-6-luna disables reasoning");
+        assert_eq!(keys(&luna_overrides), vec!["reasoning_effort"]);
+        assert_eq!(luna_overrides["reasoning_effort"], serde_json::json!("none"));
+
+        let o4 = config("openai", "https://api.openai.com/v1", "o4-mini");
+        let o4_overrides = thinking_overrides(&o4).expect("o4-mini lowers reasoning");
+        assert_eq!(o4_overrides["reasoning_effort"], serde_json::json!("low"));
+
+        let forced = forced_thinking_overrides_for(&luna);
+        assert_eq!(forced, serde_json::json!({ "reasoning_effort": "low" }));
+    }
+
+    #[test]
+    fn openrouter_uses_unified_reasoning_param_and_low_fallback() {
+        for (provider, url) in [
+            ("openrouter", "https://openrouter.ai/api/v1"),
+            ("openai_compat", "https://openrouter.ai/api/v1"),
+        ] {
+            let cfg = config(provider, url, "deepseek/deepseek-v4.1-flash");
+            let overrides = thinking_overrides(&cfg).expect("openrouter disables reasoning");
+            assert_eq!(keys(&overrides), vec!["reasoning"]);
+            assert_eq!(overrides["reasoning"]["effort"], serde_json::json!("none"));
+
+            let forced = forced_thinking_overrides_for(&cfg);
+            assert_eq!(forced, serde_json::json!({ "reasoning": { "effort": "low" } }));
+        }
+        assert!(forced_thinking_error(
+            r#"{"error":{"message":"Reasoning is mandatory for this model and cannot be disabled"}}"#
+        ));
+    }
+
+    #[test]
+    fn polish_body_sets_non_streaming_and_bounded_max_tokens() {
+        let body = build_polish_body("gpt-6-luna", "sys", "<asr_text>\nhi\n</asr_text>", 10);
+        assert_eq!(body["stream"], serde_json::json!(false));
+        assert_eq!(body["max_tokens"], serde_json::json!(1024));
+    }
+
+    #[test]
+    fn error_sanitization_never_echoes_keys_urls_or_request_text() {
+        let secret_key = "sk-proj-supersecretkey987654321";
+        let dictated = "Meet Sarah about the secret merger at 3pm";
+        let prompt = "Internal polish prompt instruction block";
+
+        // JSON error echoing the key (OpenAI 401 style)
+        let key_echo = format!(
+            r#"{{"error":{{"code":"invalid_api_key","message":"Incorrect API key provided: {}"}}}}"#,
+            secret_key
+        );
+        let sanitized_key = safe_error_excerpt(&key_echo, secret_key, &[dictated, prompt]);
+        assert!(!sanitized_key.contains(secret_key), "{}", sanitized_key);
+        assert!(sanitized_key.contains("invalid_api_key"), "{}", sanitized_key);
+
+        // JSON error echoing the user's dictated text
+        let text_echo = format!(
+            r#"{{"error":{{"code":"bad_request","message":"Rejected input: {}"}}}}"#,
+            dictated
+        );
+        let sanitized_text = safe_error_excerpt(&text_echo, secret_key, &[dictated, prompt]);
+        assert!(!sanitized_text.contains("Sarah"), "{}", sanitized_text);
+        assert!(!sanitized_text.contains("merger"), "{}", sanitized_text);
+
+        // Non-JSON echo server reflecting both key and text
+        let non_json = format!("Echo: {} Authorization: Bearer {}", dictated, secret_key);
+        let sanitized_non_json = safe_error_excerpt(&non_json, secret_key, &[dictated, prompt]);
+        assert!(!sanitized_non_json.contains(secret_key), "{}", sanitized_non_json);
+        assert!(!sanitized_non_json.contains("Sarah"), "{}", sanitized_non_json);
+
+        // URL stripping from transport errors
+        let transport = "error sending request for url (https://my-private-relay.local:8443/v1/chat/completions): connection refused";
+        let cleaned_transport = redact_secrets_and_text(transport, secret_key, &[dictated]);
+        assert!(!cleaned_transport.contains("my-private-relay.local"), "{}", cleaned_transport);
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut req = Vec::new();
+        let mut buf = [0u8; 2048];
+        let mut header_end: Option<usize> = None;
+        let mut content_length: usize = 0;
+
+        loop {
+            let n = match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            req.extend_from_slice(&buf[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos);
+                    let headers = String::from_utf8_lossy(&req[..pos]).to_ascii_lowercase();
+                    for line in headers.lines() {
+                        if let Some(rest) = line.strip_prefix("content-length:") {
+                            content_length = rest.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+            }
+            if let Some(pos) = header_end {
+                if req.len() >= pos + 4 + content_length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&req).into_owned()
+    }
+
+    fn spawn_mock_http_once(response: Vec<u8>) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let raw_req = read_http_request(&mut stream);
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
+            raw_req
+        });
+        (format!("http://{}/v1", addr), handle)
+    }
+
+    #[tokio::test]
+    async fn redirects_are_refused_and_never_forward_the_api_key() {
+        let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = target.local_addr().unwrap();
+        target.set_nonblocking(true).unwrap();
+
+        let redirect_response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            target_addr
+        );
+        let (base_url, server) = spawn_mock_http_once(redirect_response.into_bytes());
+
+        let mut cfg = config("openai_compat", &base_url, "test-redirect-m");
+        cfg.api_key = "sk-redirect-secret-key".to_string();
+
+        let err = polish("hello world", &cfg, Some("Polish."), None, None)
+            .await
+            .expect_err("302 redirect must fail");
+
+        let _ = server.join().unwrap();
+        assert!(
+            matches!(target.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "redirect target must never receive a connection"
+        );
+        assert!(!err.contains("sk-redirect-secret-key"), "{}", err);
+        assert!(!err.contains("hello world"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn error_response_from_server_never_echoes_key_or_text() {
+        let secret_key = "sk-live-do-not-echo-12345";
+        let dictated = "Confidential board update for Q4";
+        let body = format!(
+            r#"{{"error":{{"code":"invalid_api_key","message":"Bad key {} for text {}"}}}}"#,
+            secret_key, dictated
+        );
+        let response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let (base_url, server) = spawn_mock_http_once(response.into_bytes());
+
+        let mut cfg = config("openai_compat", &base_url, "test-401-m");
+        cfg.api_key = secret_key.to_string();
+
+        let err = polish(dictated, &cfg, Some("Polish."), None, None)
+            .await
+            .expect_err("401 must fail");
+
+        let _ = server.join().unwrap();
+        assert!(!err.contains(secret_key), "{}", err);
+        assert!(!err.contains("Confidential board update"), "{}", err);
+        assert!(err.contains("provider_bad_key"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn oversized_response_body_is_rejected_without_unbounded_read() {
+        let oversized = "x".repeat(MAX_RESPONSE_BYTES + 1024);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            oversized.len(),
+            oversized
+        );
+        let (base_url, server) = spawn_mock_http_once(response.into_bytes());
+
+        let cfg = config("openai_compat", &base_url, "test-oversized-m");
+        let err = polish("hello", &cfg, Some("Polish."), None, None)
+            .await
+            .expect_err("oversized body must be rejected");
+        let _ = server.join();
+        assert!(err.contains("size limit"), "{}", err);
+    }
+
+    #[tokio::test]
+    async fn mock_openai_compat_request_sends_non_streaming_and_parses_content() {
+        let reply = r#"{"choices":[{"finish_reason":"stop","message":{"content":"Polished text."}}]}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            reply.len(),
+            reply
+        );
+        let (base_url, server) = spawn_mock_http_once(response.into_bytes());
+
+        let cfg = config("openai_compat", &base_url, "custom-fast");
+        let res = polish("raw text", &cfg, Some("Polish."), None, None)
+            .await
+            .expect("valid mock response should succeed");
+        assert_eq!(res.text, "Polished text.");
+
+        let raw_req = server.join().unwrap();
+        let body_part = raw_req.split("\r\n\r\n").nth(1).unwrap_or("");
+        let parsed: serde_json::Value = serde_json::from_str(body_part).expect("request body is valid JSON");
+        assert_eq!(parsed["stream"], serde_json::json!(false));
+        assert_eq!(parsed["model"], serde_json::json!("custom-fast"));
+        assert!(parsed["max_tokens"].as_u64().is_some_and(|n| (1024..=8192).contains(&n)));
     }
 
     #[test]

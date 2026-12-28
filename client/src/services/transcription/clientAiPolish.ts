@@ -1,5 +1,15 @@
 import { invoke } from '@tauri-apps/api/core'
 import { addRuntimeEvent, AI_EVENT_REQUEST, AI_LOG_SOURCE } from '../debugLog'
+import {
+  AI_PROVIDER_LIST,
+  POLISH_TIMEOUT_MS,
+  checkPolishPlausibility,
+  joinAddedLines,
+  preparePolish,
+  tidyPolishOutput,
+  type AiProviderId,
+} from '../polish'
+import { hasApiKey } from '../secrets'
 import { getSetting } from '../store'
 import type { ClientAiConfig } from './selectionAi'
 import {
@@ -47,22 +57,42 @@ interface ClientAiPolishOptions {
   isCurrent?: () => boolean
 }
 
-/** 当前启用的客户端 AI 档案（AI 供应商页选中的那个）。新建润色模式时「让 AI 写提示词」也用它。 */
+const CREDENTIAL_PROVIDERS = new Set<string>(AI_PROVIDER_LIST.map((p) => p.id))
+const ERROR_CODE_PREFIX = /^sayit_error:([a-z0-9_]+):/i
+
+function isCredentialProvider(provider: string): provider is AiProviderId {
+  return CREDENTIAL_PROVIDERS.has(provider)
+}
+
+/** Extract only a safe reason code from an error; never log raw messages that might echo URLs, keys, or text. */
+function errorReasonCode(error: unknown, isTimeout: boolean): string {
+  if (isTimeout) return 'call_timeout'
+  const raw = error instanceof Error ? error.message : String(error)
+  const matched = ERROR_CODE_PREFIX.exec(raw)
+  return matched ? matched[1] : 'call_failed'
+}
+
+/** 当前启用的客户端 AI 档案（密钥保存在 Windows 凭据管理器，这里永不读取 cloudAi.apiKey）。 */
 export async function loadClientAiConfig(): Promise<ClientAiConfig> {
-  const [provider, apiUrl, apiKey, model] = await Promise.all([
-    getSetting('cloudAi.provider', 'openai_compat') as Promise<string>,
+  const [rawProvider, rawApiUrl, rawModel] = await Promise.all([
+    getSetting('cloudAi.provider', 'groq') as Promise<string>,
     getSetting('cloudAi.apiUrl', '') as Promise<string>,
-    getSetting('cloudAi.apiKey', '') as Promise<string>,
     getSetting('cloudAi.model', '') as Promise<string>,
   ])
-  return { provider, apiUrl, apiKey, model }
+  const provider = typeof rawProvider === 'string' && rawProvider.trim() ? rawProvider.trim() : 'groq'
+  const info = AI_PROVIDER_LIST.find((item) => item.id === provider)
+  const storedUrl = typeof rawApiUrl === 'string' ? rawApiUrl.trim() : ''
+  const storedModel = typeof rawModel === 'string' ? rawModel.trim() : ''
+
+  // Fixed-URL providers always target their official address (also pinned natively in secrets.rs).
+  const apiUrl = info && !info.urlEditable ? info.defaultUrl : storedUrl
+  const model = storedModel || info?.defaultModel || ''
+
+  return { provider, apiUrl, apiKey: '', model }
 }
 
 /**
- * 档案是否可用。ollama 免密是唯一豁免。
- *
- * 这条判据此前有三份：这里、History 的云 API 重跑（漏了 ollama 豁免，于是 ollama
- * 用户重跑时被静默判成配置不完整）、History 的本地重跑。收口成一处。
+ * 同步配置判据（供仍使用内联凭据的旧调用方复用；四大供应商请以 Credential Manager 判据为准）。
  */
 export function isClientAiConfigComplete(config: ClientAiConfig): boolean {
   return Boolean(
@@ -72,10 +102,28 @@ export function isClientAiConfigComplete(config: ClientAiConfig): boolean {
   )
 }
 
-function safeFallbackText(asrText: string, startOptions?: Readonly<StartOptions>): string {
+/**
+ * Resolve whether `config` can actually send a request.
+ * For the four providers in AI_PROVIDER_LIST, API keys live in Windows Credential Manager and are
+ * checked via hasApiKey(provider) plus address and model.
+ */
+export async function isClientAiReady(config: ClientAiConfig): Promise<boolean> {
+  if (!config.apiUrl.trim() || !config.model.trim()) return false
+  if (isCredentialProvider(config.provider)) {
+    return hasApiKey(config.provider).catch(() => false)
+  }
+  return Boolean(config.apiKey.trim() || config.provider === 'ollama')
+}
+
+function safeFallbackText(
+  asrText: string,
+  startOptions?: Readonly<StartOptions>,
+  preparedText?: string,
+): string {
   // 选区编辑依赖 AI 理解口述命令。AI 没有真正完成时，回填原选区才是安全 no-op；
-  // 直接回填 ASR 会把“改成更正式”这种命令本身覆盖进正文。
-  return startOptions?.textContext?.selectedText || asrText
+  // 普通口述回落到本地已完成 always 词表替换的文本（PreparedPolish.text）。
+  if (startOptions?.textContext?.selectedText) return startOptions.textContext.selectedText
+  return preparedText !== undefined ? preparedText : asrText
 }
 
 function toResult(
@@ -83,11 +131,12 @@ function toResult(
   evidence: AiEvidence,
   options: ClientAiPolishOptions,
   llmText?: string,
+  preparedText?: string,
 ): ClientAiPolishResult {
   const outcome = resolveAndLogAiOutcome(options.outcomeContext, policy, evidence)
   const applied = outcome.status === 'applied'
   return {
-    llmText: applied && llmText ? llmText : safeFallbackText(options.asrText, options.startOptions),
+    llmText: applied && llmText ? llmText : safeFallbackText(options.asrText, options.startOptions, preparedText),
     llmMs: outcome.llmMs,
     contextApplied: options.startOptions?.textContext ? applied : undefined,
     aiSource: outcome.source,
@@ -102,11 +151,9 @@ function toResult(
 /**
  * 使用当前启用的客户端 AI 档案整理一段 ASR 文本。
  *
- * 服务器（自配来源）、云 API、本地三种识别来源共用这一处，避免 Ollama 免密、
- * 短语音门槛、选区编辑回退在三条链路里逐渐漂移。返回 null 表示录音代次已经失效。
- *
- * 本函数只负责「执行 + 收集证据」，不自己判策略 —— 是否该调用由 policy 决定。
- * 结果里带齐 status/reason/attempted，调用方不要再靠耗时或文本相等反推。
+ * 服务器（自配来源）、云 API、本地三种识别来源共用这一处。返回 null 表示录音代次已经失效。
+ * 普通口述（startOptions.polish）始终先做本地 always 词表替换，并在 raw / 未配置 / 超时 /
+ * 失败 / 输出异常时回落到 PreparedPolish.text。
  */
 export async function polishWithClientAi(
   options: ClientAiPolishOptions,
@@ -118,68 +165,100 @@ export async function polishWithClientAi(
     return toResult(policy, { asrTextEmpty: true }, options)
   }
 
-  // 策略不允许调用（总开关关闭 / 低于门槛 / 引擎自带整理）。这里原来是静默 return，
-  // 于是"AI 没生效"在日志里一个字都没有 —— 本轮要修的正是它。原因由 policy 给出，
-  // 调用方只负责落日志，不在这里重新解释。
+  const polishOptions = startOptions?.polish
+  const prepared = polishOptions ? preparePolish(asrText, polishOptions) : null
+  const preparedText = prepared?.text
+
+  // 策略不允许调用，或 raw 风格不需要 AI：不发请求，仍返回本地 always 词表替换后的文本。
   if (!policy.allowCall) {
-    return toResult(policy, {}, options)
+    return toResult(policy, {}, options, undefined, preparedText)
+  }
+  if (prepared && !prepared.request) {
+    const skippedPolicy: AiPolicy = { ...policy, route: 'none', allowCall: false, reason: 'ai_off' }
+    return toResult(skippedPolicy, {}, options, undefined, preparedText)
   }
 
   const config = startOptions?.selectionAiConfig ?? await loadClientAiConfig()
   if (!isCurrent()) return null
 
-  if (!isClientAiConfigComplete(config)) {
+  const ready = await isClientAiReady(config)
+  if (!isCurrent()) return null
+
+  if (!ready) {
     return toResult(policy, {
       configComplete: false,
       provider: config.provider || undefined,
       model: config.model || undefined,
-    }, options)
+    }, options, undefined, preparedText)
   }
 
-  // 用户的文本替换规则先跑一遍再送 AI（见 applyReplacementsBeforeAi）。asrText 本身不动：
-  // 历史记录里的识别原文、AI 失败时的回落文本都还是识别出来的样子，整理后那一遍照常执行。
-  const aiInput = await applyTextReplacementsBeforeAi(asrText)
+  // 普通口述已经由 preparePolish 完成本地 always 替换；其余旧链路沿用送 AI 前的文本替换。
+  const aiInput = prepared?.request
+    ? prepared.request.userContent
+    : await applyTextReplacementsBeforeAi(asrText)
   if (!isCurrent()) return null
 
+  const defaultTimeoutMs = polishOptions ? POLISH_TIMEOUT_MS : CLIENT_AI_TIMEOUT_MS
   const baseTimeoutMs = startOptions?.aiTimeoutMs && startOptions.aiTimeoutMs > 0
     ? startOptions.aiTimeoutMs
-    : CLIENT_AI_TIMEOUT_MS
-  const inputChars = asrText.length + (startOptions?.textContext?.selectedText?.length ?? 0)
-  const timeoutMs = computeAiPolishTimeoutMs(baseTimeoutMs, inputChars)
+    : defaultTimeoutMs
+  const inputChars = aiInput.length + (startOptions?.textContext?.selectedText?.length ?? 0)
+  const timeoutFixed = Boolean(startOptions?.aiTimeoutFixed || polishOptions)
+  const timeoutMs = timeoutFixed
+    ? baseTimeoutMs
+    : computeAiPolishTimeoutMs(baseTimeoutMs, inputChars)
+
+  const initialSystemPrompt = prepared?.request
+    ? prepared.request.systemPrompt
+    : (startOptions?.systemPrompt || null)
 
   addRuntimeEvent('info', AI_LOG_SOURCE, AI_EVENT_REQUEST, {
     logSource,
     route: policy.route,
     provider: config.provider,
     model: config.model,
-    // 只记长度，不记正文（与 providers/diag.rs 的口径一致）
+    // 只记长度、风格与场景分类，绝不记原文、提示词、词表、密钥或地址
     asrChars: asrText.length,
     inputChars,
+    promptChars: initialSystemPrompt?.length ?? 0,
     timeoutMs,
     replacedBeforeAi: aiInput !== asrText,
+    ...(polishOptions && { style: polishOptions.style, context: polishOptions.context }),
   })
+
+  const managedProvider = isCredentialProvider(config.provider)
+  const wireApiKey = managedProvider ? '' : config.apiKey
 
   const callOnce = async (systemPrompt: string | null): Promise<AiResult> => {
     let timeoutId: ReturnType<typeof setTimeout> | undefined
-    try {
-      const request = invoke<AiResult>('cloud_polish', {
-        request: {
-          text: aiInput,
-          ai_config: {
-            provider: config.provider,
-            api_url: config.apiUrl,
-            api_key: config.apiKey,
-            model: config.model,
-          },
-          system_prompt: systemPrompt,
-          text_context: startOptions?.textContext || null,
+    let settled = false
+    const request = invoke<AiResult>('cloud_polish', {
+      request: {
+        text: aiInput,
+        ai_config: {
+          provider: config.provider,
+          api_url: config.apiUrl,
+          api_key: wireApiKey,
+          model: config.model,
         },
-      })
+        system_prompt: systemPrompt,
+        text_context: polishOptions ? null : (startOptions?.textContext || null),
+      },
+    })
+    // Swallow late rejections after timeout so a late reply never causes an unhandled rejection.
+    void request.catch(() => { })
+
+    try {
       return await Promise.race([
-        request,
+        request.then((res) => {
+          settled = true
+          return res
+        }),
         new Promise<never>((_, reject) => {
           timeoutId = setTimeout(
-            () => reject(new Error(`Custom AI timed out after ${timeoutMs}ms`)),
+            () => {
+              if (!settled) reject(new Error(`Custom AI timed out after ${timeoutMs}ms`))
+            },
             timeoutMs,
           )
         }),
@@ -190,13 +269,45 @@ export async function polishWithClientAi(
   }
 
   try {
-    const systemPrompt = startOptions?.systemPrompt || null
-    let result = await callOnce(systemPrompt)
+    let result = await callOnce(initialSystemPrompt)
     if (!isCurrent()) return null
     let llmMs = result.elapsed_ms
 
-    // 语音翻译：模型偶尔把原文清理一遍原样交回，或者用原文的语言作答。插进去用户会以为
-    // 「翻译成了这样」，所以看起来没翻译时加一句更严格的要求重试一次。重试还不行就用第一次的结果。
+    if (polishOptions) {
+      const tidied = tidyPolishOutput(result.text || '', preparedText ?? aiInput)
+      const cleaned = polishOptions.context === 'coding' ? joinAddedLines(tidied, preparedText ?? aiInput) : tidied
+      if (!cleaned) {
+        return toResult(policy, {
+          llmMs,
+          provider: config.provider,
+          model: config.model,
+          clientOutputEmpty: true,
+        }, options, undefined, preparedText)
+      }
+      const verdict = checkPolishPlausibility(preparedText ?? aiInput, cleaned, polishOptions.vocabulary)
+      if (!verdict.ok) {
+        addRuntimeEvent('warn', logSource, 'Polish output rejected; using locally corrected text', {
+          reason: verdict.reason,
+          inputChars: (preparedText ?? aiInput).length,
+          outputChars: cleaned.length,
+          provider: config.provider,
+          model: config.model,
+        })
+        return toResult(policy, {
+          llmMs,
+          provider: config.provider,
+          model: config.model,
+          clientFailure: 'error',
+        }, options, undefined, preparedText)
+      }
+      return toResult(policy, {
+        llmMs,
+        provider: config.provider,
+        model: config.model,
+      }, options, cleaned, preparedText)
+    }
+
+    // 语音翻译：模型偶尔把原文清理一遍原样交回，或者用原文的语言作答。
     const target = startOptions?.translateTarget
     if (target && result.text) {
       const source = [asrText, startOptions?.textContext?.selectedText].filter(Boolean).join('\n')
@@ -208,7 +319,7 @@ export async function polishWithClientAi(
           model: config.model,
         })
         try {
-          const retry = await callOnce(withStrictTranslation(systemPrompt ?? '', target))
+          const retry = await callOnce(withStrictTranslation(initialSystemPrompt ?? '', target))
           if (!isCurrent()) return null
           llmMs += retry.elapsed_ms
           const stillUntranslated = !retry.text || looksUntranslated(source, retry.text, target)
@@ -217,7 +328,7 @@ export async function polishWithClientAi(
         } catch (retryError) {
           if (!isCurrent()) return null
           addRuntimeEvent('warn', logSource, 'Translation retry failed; keeping the first result', {
-            error: String(retryError),
+            reason: errorReasonCode(retryError, false),
             target,
           })
         }
@@ -230,17 +341,13 @@ export async function polishWithClientAi(
       model: config.model,
       ...(result.text ? {} : { clientOutputEmpty: true }),
     }
-    return toResult(policy, evidence, options, result.text)
+    return toResult(policy, evidence, options, result.text, preparedText)
   } catch (error) {
     if (!isCurrent()) return null
-    const message = String(error)
-    // 超时和调用失败要分开：前者多半是模型慢或网络，后者常常是密钥/地址/模型名。
-    // 合成一个原因会让这两类问题在日志里长得一样。
+    const message = error instanceof Error ? error.message : String(error)
     const isTimeout = message.includes('timed out')
-    // 原因码进 ai.outcome，**错误原文只在这条 warn 里**（warn 无条件落盘）。
-    // 不把它塞进结果对象：那个对象会流向历史记录，错误文本可能回显请求内容。
-    addRuntimeEvent('warn', logSource, 'Custom AI cleanup failed; using raw ASR text', {
-      error: message,
+    addRuntimeEvent('warn', logSource, 'Custom AI cleanup failed; using fallback text', {
+      reason: errorReasonCode(error, isTimeout),
       provider: config.provider,
       model: config.model,
     })
@@ -248,6 +355,6 @@ export async function polishWithClientAi(
       clientFailure: isTimeout ? 'timeout' : 'error',
       provider: config.provider,
       model: config.model,
-    }, options)
+    }, options, undefined, preparedText)
   }
 }

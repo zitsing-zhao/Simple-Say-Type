@@ -12,10 +12,9 @@ export function Kbd({ children, className, size = 'sm' }: { children: ReactNode;
   return (
     <kbd
       className={cn(
-        // font-sans：<kbd> 默认是等宽字体，中文 Windows 上会落到宋体
-        'rounded border border-border bg-muted px-1.5 font-sans text-muted-foreground',
+        'rounded-md border border-border bg-panel px-1.5 font-sans font-medium text-foreground shadow-sm',
         size === 'text'
-          ? 'mx-0.5 inline-block py-px text-[1em] leading-normal'
+          ? 'mx-0.5 inline-flex items-center py-px text-xs leading-5'
           : 'inline-flex h-5 min-w-5 items-center justify-center align-middle text-2xs leading-none',
         className,
       )}
