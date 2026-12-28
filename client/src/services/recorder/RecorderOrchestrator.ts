@@ -1,5 +1,6 @@
 import * as bridge from '../bridge'
 import { matchRealEndpoint, startCapture, stopCapture, type ActiveMicrophoneInfo } from '../audio'
+import { TrailingQuiet } from './trailingQuiet'
 import { migrateSelectedMicToNative } from '../nativeCapture'
 import { isVirtualLabel, rememberWorkingMic, resolveMicPlan, type CaptureEndpoint, type MicPlan } from '../micRouting'
 import { getProvider, MID_SESSION_DISCONNECT_ERROR, type TranscriptionProvider, type TranscriptionCallbacks, type FinalResult } from '../transcription'
@@ -202,6 +203,7 @@ export class RecorderOrchestrator {
   private state: RecorderState = 'idle'
   /** Not private: flow tests set it to 0 so they do not wait in real time. */
   captureTailMs = CAPTURE_TAIL_MS
+  private readonly trailingQuiet = new TrailingQuiet()
   /** 本次录音的运行期数据（模块 6）。字段的复位时机与原来逐字段写时完全一致。 */
   private readonly run = new RunState()
   private onStateChange: ((s: RecorderState) => void) | null = null
@@ -1940,6 +1942,7 @@ export class RecorderOrchestrator {
     this.run.audioSentSamples = 0
     this.run.wallTimeAtStopSec = 0
     this.run.recordedChunks = []
+    this.trailingQuiet.reset()
     this.micLevel.resetLevels()
     resetWaveformBarState(this.overlayWaveState, this.overlayService.getBarCount(), 3)
 
@@ -2063,6 +2066,7 @@ export class RecorderOrchestrator {
         (pcmFrame) => {
           if (!this.isRunCurrent(runId)) return
           this.run.audioSentSamples += pcmFrame.length
+          this.trailingQuiet.push(pcmFrame)
           // 先开始计时再推波形：pushListeningBars 发的是 listening 状态，抢在前面会跳过提示音
           if (pcmFrame.length > 0 && this.listeningStartRunId === runId) this.beginListening(runId, 'first_pcm')
           // 计时开始前不推波形：建连期间就到的帧会把悬浮窗切成 listening，
@@ -2332,7 +2336,9 @@ export class RecorderOrchestrator {
 
     // The last syllable is often still being spoken, or still in the audio buffers, when the key is
     // pressed. Esc still cancels during this wait: the check after stopCapture catches it.
-    if (this.captureTailMs > 0 && !this.run.micLost) await new Promise<void>((resolve) => setTimeout(resolve, this.captureTailMs))
+    // Not needed when the speaker was already silent, which is usual when tapping to finish.
+    const tail = this.captureTailMs > 0 && !this.run.micLost && !this.trailingQuiet.finishedSpeaking
+    if (tail) await new Promise<void>((resolve) => setTimeout(resolve, this.captureTailMs))
 
     try { await stopCapture() } catch (error) {
       addRuntimeEvent('error', 'recorder', 'Failed to stop audio capture', { error: String(error) })

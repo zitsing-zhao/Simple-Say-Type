@@ -1632,6 +1632,19 @@ describe('capture tail after the stop key', () => {
     expect(provider.stop).toHaveBeenCalledTimes(1)
   })
 
+  it('does not wait when the speaker had already finished', async () => {
+    await startedOrchestrator()
+    orch.captureTailMs = 5000
+    emit('ptt-down')
+    await flush()
+    feedAudio(2)
+    feedAudio(0.3, 0)
+    emit('ptt-up')
+    await flush()
+    expect(provider.stop).toHaveBeenCalledTimes(1)
+    expect(orch.getState()).toBe('processing')
+  })
+
   it('does not wait when the microphone is gone', async () => {
     await startedOrchestrator()
     orch.captureTailMs = 5000
