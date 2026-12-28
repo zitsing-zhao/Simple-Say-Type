@@ -3,7 +3,7 @@
 //! The microphone is always opened by its endpoint ID, also for "system default". cpal's own default
 //! device would follow Windows to another microphone in the middle of a recording.
 
-use super::engine::{Backend, Feed, OpenError, Opened, Registry, Sink, Timing};
+use super::engine::{Backend, Fault, Feed, OpenError, Opened, Registry, Sink, Timing};
 use super::{NativeCaptureInfo, NativeCaptureStats, NativeInputDevice};
 use crate::commands::audio_mute::{capture_endpoints_with_ids, CaptureEndpoint};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -143,6 +143,16 @@ fn build(
     }
 }
 
+/// cpal ends the stream on every error of an endpoint opened by ID except these two.
+fn classify(kind: cpal::ErrorKind) -> Fault {
+    match kind {
+        // WASAPI flagged a discontinuity: audio is missing.
+        cpal::ErrorKind::Xrun => Fault::Gap,
+        cpal::ErrorKind::RealtimeDenied => Fault::Notice,
+        _ => Fault::Ended,
+    }
+}
+
 fn build_typed<T>(device: &cpal::Device, config: cpal::StreamConfig, sink: Sink) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample + Send + 'static,
@@ -154,9 +164,7 @@ where
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| sink.audio(data, channels),
         move |error: cpal::Error| {
-            // cpal ends the stream on every other error of an endpoint opened by ID.
-            let survivable = matches!(error.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied);
-            faults.fault(!survivable, error.to_string());
+            faults.fault(classify(error.kind()), error.to_string());
         },
         None,
     )
@@ -197,6 +205,13 @@ mod tests {
             assert_eq!(target, Target::Default);
             assert_eq!(target.find(endpoints()).unwrap().0, "{built-in}");
         }
+    }
+
+    #[test]
+    fn only_a_discontinuity_or_an_ended_stream_can_lose_audio() {
+        assert_eq!(classify(cpal::ErrorKind::Xrun), Fault::Gap);
+        assert_eq!(classify(cpal::ErrorKind::RealtimeDenied), Fault::Notice);
+        assert_eq!(classify(cpal::ErrorKind::DeviceNotAvailable), Fault::Ended);
     }
 
     #[test]

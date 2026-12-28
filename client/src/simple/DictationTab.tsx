@@ -1,6 +1,9 @@
+import { useState } from 'react'
 import { AlertCircle, ArrowDownToLine, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/kbd'
+import { Switch } from '@/components/ui/switch'
+import { isDirectCaptureOn, isWindowsWebView, setDirectCaptureOn } from '@/services/recorder/windowsDirect'
 import type { SelectOption } from '@/components/ui/select'
 import { useT } from '@/i18n/useT'
 import { choicesExcept, SHORTCUT_CHOICES } from './shortcutChoices'
@@ -24,6 +27,7 @@ export function DictationTab({
   modelState, onDownloadModel, dictateKey, editKey, mic, micOptions, onChangeKey, onChangeMic,
 }: DictationTabProps) {
   const t = useT()
+  const [nativeCapture, setNativeCapture] = useState(isDirectCaptureOn)
   const ready = modelState.kind === 'ready'
   const checking = modelState.kind === 'checking'
   const downloading = modelState.kind === 'downloading'
@@ -93,6 +97,12 @@ export function DictationTab({
           <SettingRow id="mic" title={t('mic.title')} note={t('simple.micNote')}>
             <SettingSelect value={mic} onChange={onChangeMic} options={micOptions} labelledBy="mic" describedBy="mic-note" />
           </SettingRow>
+          {isWindowsWebView() && (
+            <SettingRow id="native-capture" title={t('simple.nativeCapture')} note={t('simple.nativeCaptureNote')}>
+              <Switch checked={nativeCapture} labelledBy="native-capture"
+                onChange={() => setNativeCapture(setDirectCaptureOn(!nativeCapture))} />
+            </SettingRow>
+          )}
         </CardGroup>
       </section>
     </>

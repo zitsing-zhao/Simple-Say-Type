@@ -300,6 +300,7 @@ describe('Windows direct local dictation', () => {
   let drain: () => Promise<void>
   let outputSamples: number
   let streamAvailable: boolean
+  let stopStats: Record<string, unknown>
   const commands = () => vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)
   const level = (samples = 480, finishedSpeaking = true, rms = 0.1) =>
     event({ type: 'level', samples, rms, finishedSpeaking })
@@ -307,13 +308,14 @@ describe('Windows direct local dictation', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0' })
-    vi.stubGlobal('localStorage', { getItem: () => null })
+    vi.stubGlobal('localStorage', { getItem: () => 'on' })
     h.state.settings = { streamingDisplayEnabled: true }
     vi.mocked(startCapture).mockClear()
     localProvider = new LocalProvider()
     start = drain = async () => {}
     outputSamples = 16000
     streamAvailable = true
+    stopStats = {}
     vi.mocked(invoke).mockClear().mockImplementation(async (cmd, args) => {
       switch (cmd) {
         case 'list_downloaded_models': return [{ id: 'sensevoice-small-gguf', complete: true }]
@@ -328,7 +330,7 @@ describe('Windows direct local dictation', () => {
         case 'native_capture_stop':
           await drain()
           event({ type: 'end' })
-          return { outputSamples, errors: [] }
+          return { outputSamples, errors: [], droppedCallbacks: 0, ...stopStats }
         case 'local_stream_finish': return { text: 'sample', elapsed_ms: 10 }
       }
     })
@@ -354,7 +356,7 @@ describe('Windows direct local dictation', () => {
     Object.assign(h.state.settings, { aiEnabled: true, aiMinDurationSec: 2 })
     const stop = vi.spyOn(localProvider!, 'stop')
     await begin()
-    expect(invoke).toHaveBeenCalledWith('native_capture_start', expect.objectContaining({ deviceUid: null, streamSessionId: 7 }))
+    expect(invoke).toHaveBeenCalledWith('native_capture_start', expect.objectContaining({ deviceUid: 'native', streamSessionId: 7 }))
     expect(overlayStates()).not.toContain('listening')
     level()
     expect(overlayStates()).toContain('listening')
@@ -453,6 +455,79 @@ describe('Windows direct local dictation', () => {
     expect(commands()).not.toContain('local_stream_finish')
     expect(overlayStates()).toContain('error')
     expect(bridge.pasteText).not.toHaveBeenCalled()
+  })
+
+  it('finishes normally after a warning and a recovered device', async () => {
+    stopStats = { warnings: ['the microphone was interrupted and reopened at 48000 Hz'] }
+    await begin()
+    level()
+    event({ type: 'warning', message: 'interrupted' })
+    level()
+    await flush()
+    expect(orch.getState()).toBe('recording')
+    emit('ptt-up')
+    await flush(120)
+    expect(bridge.pasteText).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['lost audio at stop', { errors: ['the microphone was interrupted before the recording ended'] }],
+    ['dropped callbacks', { droppedCallbacks: 1 }],
+    ['a drain timeout', { errors: ['the capture worker did not finish; the end of the recording may be missing'] }],
+  ])('pastes nothing after %s', async (_name, stats) => {
+    stopStats = stats
+    await begin()
+    level()
+    emit('ptt-up')
+    await flush(120)
+    expect(commands()).toContain('local_stream_cancel')
+    expect(commands()).not.toContain('local_stream_finish')
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+  })
+
+  it('stops and pastes nothing on a fatal error while recording', async () => {
+    await begin()
+    level()
+    event({ type: 'error', message: 'the microphone skipped audio' })
+    await flush(120)
+    expect(commands()).toContain('native_capture_stop')
+    expect(commands()).not.toContain('local_stream_finish')
+    expect(bridge.pasteText).not.toHaveBeenCalled()
+  })
+
+  it('refuses a microphone other than the verified one, without trying another', async () => {
+    const original = vi.mocked(invoke).getMockImplementation()!
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      const result = await original(cmd, args)
+      return cmd === 'native_capture_start' ? { ...(result as object), uid: 'other' } : result
+    })
+    await begin()
+    expect(commands()).toContain('native_capture_stop')
+    expect(startCapture).not.toHaveBeenCalled()
+    expect(orch.getState()).toBe('idle')
+  })
+
+  it.each([null, 'off'])('never touches the native backend while the switch is %s', async value => {
+    vi.stubGlobal('localStorage', { getItem: () => value })
+    await begin()
+    expect(startCapture).toHaveBeenCalledTimes(1)
+    expect(commands().filter(c => c.startsWith('native_capture_'))).toEqual([])
+  })
+
+  it('applies a switch change to the next recording only', async () => {
+    let value = 'on'
+    vi.stubGlobal('localStorage', { getItem: () => value })
+    await begin()
+    level()
+    value = 'off'
+    emit('ptt-up')
+    await flush(120)
+    expect(commands()).toContain('local_stream_finish')
+    expect(startCapture).not.toHaveBeenCalled()
+    emit('ptt-down')
+    await flush(100)
+    expect(startCapture).toHaveBeenCalledTimes(1)
+    expect(commands().filter(c => c === 'native_capture_start')).toHaveLength(1)
   })
 
   it.each(['rollback', 'archive', 'stream', 'setup', 'explicit'])('uses only browser audio for %s', async reason => {

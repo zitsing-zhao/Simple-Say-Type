@@ -2512,9 +2512,15 @@ export class RecorderOrchestrator {
     this.restoreSystemMuteIfNeeded()
 
     if (direct) {
+      if (stats?.warnings?.length) {
+        addRuntimeEvent('warn', 'audio', 'Native capture recovered from device warnings', { warnings: stats.warnings })
+      }
       if (this.run.micLost || direct.provider !== this.provider ||
-          !stats || stats.errors.length || !Number.isSafeInteger(stats.outputSamples)
-          || stats.outputSamples < 0) {
+          !stats || stats.errors.length || stats.droppedCallbacks > 0
+          || !Number.isSafeInteger(stats.outputSamples) || stats.outputSamples < 0) {
+        addRuntimeEvent('error', 'audio', 'Native capture was incomplete; discarded', {
+          micLost: this.run.micLost, errors: stats?.errors, droppedCallbacks: stats?.droppedCallbacks,
+        })
         direct.provider.cancel()
         this.finishRun(runId)
         this.overlayService.showError(t('recorder.microphoneUnavailable'))

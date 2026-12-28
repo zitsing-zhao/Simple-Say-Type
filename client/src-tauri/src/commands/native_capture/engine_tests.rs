@@ -126,6 +126,7 @@ impl Rig {
             stall: ms(60_000),
             probe: ms(60_000),
             page_gone: ms(60_000),
+            silent_tail: ms(60_000),
             reopen: [ms(0); 3],
             linger: ms(60_000),
         };
@@ -285,7 +286,7 @@ fn an_unplugged_microphone_keeps_what_was_said_and_is_not_replaced() {
     let sink = rig.sink();
     sink.audio(&audio, 1);
     rig.mic.unplugged.store(true, Ordering::SeqCst);
-    sink.fault(true, "device gone".into());
+    sink.fault(Fault::Ended, "device gone".into());
 
     eventually("page told", || rig.page.lost() == ["disconnected"]);
     assert_eq!(rig.live(), 0);
@@ -293,7 +294,8 @@ fn an_unplugged_microphone_keeps_what_was_said_and_is_not_replaced() {
     assert_eq!(before_lost, expected(audio.len(), 48_000));
     let stats = rig.registry.stop(info.session_id).unwrap();
     assert_eq!((stats.output_samples, rig.mic.opens.load(Ordering::SeqCst)), (before_lost as u64, 1));
-    assert_eq!(stats.errors, ["device gone"]);
+    assert_eq!(stats.errors, ["microphone lost: disconnected"]);
+    assert_eq!(stats.warnings, ["device gone"]);
 }
 
 #[test]
@@ -313,13 +315,16 @@ fn an_interrupted_endpoint_is_reopened_at_its_new_rate() {
     let (first, second) = (tone(48_000, 0.255), tone(16_000, 0.255));
     let sink = rig.sink();
     sink.audio(&first, 1);
-    sink.fault(true, "format changed".into());
+    sink.fault(Fault::Ended, "format changed".into());
     rig.sink().audio(&second, 1);
 
     let stats = rig.registry.stop(info.session_id).unwrap();
     let total = expected(first.len(), 48_000) + second.len();
     assert_eq!((rig.page.pcm().len(), stats.output_samples), (total, total as u64));
     assert!(rig.page.lost().is_empty());
+    // A recovered interruption finishes like any other recording.
+    assert_eq!((stats.errors.len(), rig.page.json("error").len()), (0, 0));
+    assert_eq!(stats.warnings.len(), 2);
 }
 
 #[test]
@@ -327,7 +332,7 @@ fn reopening_is_bounded() {
     let mut rig = Rig::new([Ok(16_000), Ok(16_000), Ok(16_000), Ok(16_000)]);
     rig.start(false).unwrap();
     for _ in 0..=MAX_RECOVERIES {
-        rig.sink().fault(true, "interrupted".into());
+        rig.sink().fault(Fault::Ended, "interrupted".into());
     }
     eventually("page told", || rig.page.lost() == ["disconnected"]);
     assert_eq!(rig.mic.opens.load(Ordering::SeqCst), 1 + MAX_RECOVERIES as usize);
@@ -335,15 +340,69 @@ fn reopening_is_bounded() {
 }
 
 #[test]
-fn a_survivable_error_is_only_reported() {
+fn a_harmless_error_is_only_a_warning() {
     let mut rig = Rig::new([Ok(16_000)]);
     let info = rig.start(false).unwrap();
     let sink = rig.sink();
-    sink.fault(false, "glitch".into());
+    sink.fault(Fault::Notice, "no realtime priority".into());
     sink.audio(&tone(16_000, 0.1), 1);
     let stats = rig.registry.stop(info.session_id).unwrap();
-    assert_eq!((stats.output_samples, stats.errors.as_slice()), (1_600, &["glitch".to_string()][..]));
+    assert_eq!((stats.output_samples, stats.errors.len()), (1_600, 0));
+    assert_eq!(stats.warnings, ["no realtime priority"]);
+    assert_eq!((rig.page.json("warning").len(), rig.page.json("error").len()), (1, 0));
+}
+
+#[test]
+fn a_discontinuity_is_fatal_even_when_the_stream_goes_on() {
+    let mut rig = Rig::new([Ok(16_000)]);
+    let info = rig.start(false).unwrap();
+    let sink = rig.sink();
+    // More messages than the queue holds: the loss must still arrive.
+    for _ in 0..40 {
+        sink.fault(Fault::Notice, "noise".into());
+    }
+    sink.fault(Fault::Gap, "overrun".into());
+    sink.audio(&tone(16_000, 0.1), 1);
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert_eq!(stats.errors.len(), 1, "{:?}", stats.errors);
     assert_eq!(rig.page.json("error").len(), 1);
+}
+
+#[test]
+fn a_key_released_while_the_microphone_is_gone_is_not_a_complete_recording() {
+    // The stream ended and no reopen had happened yet, or none could.
+    let mut rig = Rig::new([Ok(16_000)]);
+    rig.timing.reopen = [Duration::from_secs(60); 3];
+    let info = rig.start(true).unwrap();
+    let sink = rig.sink();
+    sink.audio(&tone(16_000, 0.6), 1);
+    sink.fault(Fault::Ended, "interrupted".into());
+    eventually("stream closed", || rig.live() == 0);
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert!(!stats.errors.is_empty());
+}
+
+#[test]
+fn a_microphone_that_went_quiet_before_stop_lost_the_end() {
+    let mut rig = Rig::new([Ok(16_000)]);
+    rig.timing.silent_tail = Duration::from_millis(30);
+    let info = rig.start(true).unwrap();
+    rig.sink().audio(&tone(16_000, 0.6), 1);
+    thread::sleep(Duration::from_millis(100));
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert_eq!(stats.errors.len(), 1, "{:?}", stats.errors);
+}
+
+#[test]
+fn a_stall_that_recovers_still_lost_audio() {
+    let mut rig = Rig::new([Ok(16_000), Ok(16_000)]);
+    rig.timing.stall = Duration::from_millis(100);
+    let info = rig.start(false).unwrap();
+    rig.sink().audio(&tone(16_000, 0.03), 1);
+    let reopened = rig.sink();
+    reopened.audio(&tone(16_000, 0.03), 1);
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert!(stats.errors.iter().any(|e| e.contains("stopped delivering")), "{:?}", stats.errors);
 }
 
 #[test]
@@ -355,7 +414,7 @@ fn denied_access_is_never_retried() {
 
     let mut rig = Rig::new([Ok(16_000), denied(), Ok(16_000)]);
     rig.start(false).unwrap();
-    rig.sink().fault(true, "interrupted".into());
+    rig.sink().fault(Fault::Ended, "interrupted".into());
     eventually("page told", || rig.page.lost() == ["disconnected"]);
     assert_eq!(rig.mic.opens.load(Ordering::SeqCst), 2);
 }
@@ -443,6 +502,7 @@ fn a_full_queue_drops_and_counts_instead_of_waiting() {
     drop(release);
     let stats = rig.registry.stop(info.session_id).unwrap();
     assert_eq!((stats.callbacks, stats.dropped_callbacks), (3, 1));
+    assert_eq!(stats.errors.len(), 1, "dropped audio is fatal: {:?}", stats.errors);
     assert_eq!(stats.output_samples, 480 + RING_SAMPLES as u64);
 }
 
@@ -492,4 +552,61 @@ fn quiet_on_real_speech_matches_the_page() {
     for (at, quiet) in marks.iter().filter(|(at, _)| at % 960 == 0) {
         assert_eq!(by_window[at], *quiet, "{} ms", at / 16);
     }
+}
+
+// Integrated: the engine, `feed_native` and the local session's input queue together. Only the
+// microphone (synthetic) and the recognizer (absent) are not the real thing.
+use crate::models::local_stream::{feed_native, test_session};
+
+/// The same closure `native_capture_start` builds for `streamSessionId`.
+fn start_into(rig: &mut Rig, session_id: u64) -> NativeCaptureInfo {
+    let feed: Feed = Box::new(move |pcm| feed_native(session_id, pcm));
+    let backend = rig.backend.take().unwrap();
+    rig.registry.start(backend, rig.page.channel(), Some(feed), rig.timing.clone()).unwrap()
+}
+
+#[test]
+fn captured_audio_and_its_tail_reach_the_local_session_before_stop_returns() {
+    let _turn = test_session::turn();
+    let session = test_session::TestSession::open();
+    let mut rig = Rig::new([Ok(48_000)]);
+    let info = start_into(&mut rig, session.id);
+    let audio = tone(48_000, 1.005);
+    let sink = rig.sink();
+    audio.chunks(480).for_each(|block| sink.audio(block, 1));
+
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    let samples = session.samples();
+    assert_eq!((samples.len(), stats.output_samples), (expected(audio.len(), 48_000), samples.len() as u64));
+    let tail: Vec<i16> = samples[samples.len() - 160..].iter().map(|s| (s * 32_768.0) as i16).collect();
+    assert!(level(&tail) > 0.1, "the end was cut");
+    assert!(stats.errors.is_empty());
+    assert!(rig.page.pcm().is_empty());
+    // The shape `nativeCapture.ts` reads.
+    let first = &rig.page.json("level")[0];
+    let mut keys: Vec<&str> = first.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["finishedSpeaking", "rms", "samples", "type"]);
+    let stats = serde_json::to_value(&stats).unwrap();
+    for key in ["outputSamples", "droppedCallbacks", "errors", "warnings"] {
+        assert!(stats.get(key).is_some(), "{key}");
+    }
+}
+
+#[test]
+fn a_replaced_local_session_gets_nothing_and_the_old_capture_fails() {
+    let _turn = test_session::turn();
+    let old = test_session::TestSession::open();
+    let mut rig = Rig::new([Ok(16_000)]);
+    let info = start_into(&mut rig, old.id);
+    let sink = rig.sink();
+    sink.audio(&tone(16_000, 0.03), 1);
+    eventually("first block", || old.samples().len() == 480);
+
+    let new = test_session::TestSession::open();
+    sink.audio(&tone(16_000, 0.03), 1);
+    eventually("page told", || rig.page.lost() == ["stream_closed"]);
+    let stats = rig.registry.stop(info.session_id).unwrap();
+    assert_eq!((old.samples().len(), new.samples().len()), (480, 0));
+    assert!(!stats.errors.is_empty());
 }

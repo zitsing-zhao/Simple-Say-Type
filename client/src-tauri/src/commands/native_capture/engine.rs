@@ -45,6 +45,8 @@ pub struct Timing {
     /// Without audio for this long, check whether the endpoint still exists.
     pub probe: Duration,
     pub page_gone: Duration,
+    /// At stop, a microphone that has been quiet this long (no callbacks at all) lost the end.
+    pub silent_tail: Duration,
     /// Waits before each try to reopen a lost endpoint.
     pub reopen: [Duration; 3],
     /// How long a session that lost its microphone waits for the page to stop it.
@@ -63,6 +65,7 @@ impl Default for Timing {
             stall: STALL_AFTER,
             probe: ms(500),
             page_gone: PAGE_GONE_AFTER,
+            silent_tail: ms(500),
             reopen: [ms(0), ms(150), ms(500)],
             linger: ms(60_000),
         }
@@ -156,6 +159,20 @@ struct Counters {
     output_samples: AtomicU64,
     /// 0 = no callback yet, otherwise milliseconds + 1
     first_callback_ms_plus1: AtomicU64,
+    last_callback_ms: AtomicU64,
+    /// The device reported a discontinuity that the worker has not passed on yet.
+    gap: AtomicBool,
+}
+
+/// What a device error means for the recording.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fault {
+    /// Harmless: the stream goes on and no audio is missing.
+    Notice,
+    /// The stream goes on, but audio is missing. Fatal.
+    Gap,
+    /// No more audio will come from this stream. Only fatal if it cannot be reopened in time.
+    Ended,
 }
 
 /// The callback side of one opened stream.
@@ -186,6 +203,7 @@ impl Sink {
             counters.first_callback_ms_plus1.store(self.shared.now().as_millis() as u64 + 1, Ordering::Relaxed);
         }
         counters.input_frames.fetch_add(frames as u64, Ordering::Relaxed);
+        counters.last_callback_ms.store(self.shared.now().as_millis() as u64, Ordering::Relaxed);
         let scale = 1.0 / channels as f32;
         let mono = data.chunks_exact(channels).map(|frame| {
             let sample = frame.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() * scale;
@@ -198,11 +216,13 @@ impl Sink {
         self.worker.unpark();
     }
 
-    /// `ended`: no more audio will come from this stream.
-    pub fn fault(&self, ended: bool, message: String) {
+    pub fn fault(&self, fault: Fault, message: String) {
         let _ = self.faults.try_send(message);
-        if ended {
-            self.dead.store(true, Ordering::Release);
+        match fault {
+            // A flag, not the message: the queue may be full.
+            Fault::Gap => self.shared.counters.gap.store(true, Ordering::Release),
+            Fault::Ended => self.dead.store(true, Ordering::Release),
+            Fault::Notice => {}
         }
         self.worker.unpark();
     }
@@ -219,7 +239,10 @@ pub struct Shared {
     opened_at: Instant,
     last_ack_ms: AtomicU64,
     counters: Counters,
+    /// Audio was lost: the result must not be used as if it were complete.
     errors: Mutex<Vec<String>>,
+    /// Worth a log line, nothing is missing.
+    warnings: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -241,9 +264,13 @@ impl Shared {
     }
 
     fn note_error(&self, message: &str) {
-        let mut errors = self.errors.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if errors.len() < MAX_ERRORS {
-            errors.push(message.to_string());
+        Self::note(&self.errors, message);
+    }
+
+    fn note(list: &Mutex<Vec<String>>, message: &str) {
+        let mut list = list.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if list.len() < MAX_ERRORS {
+            list.push(message.to_string());
         }
     }
 
@@ -256,6 +283,7 @@ impl Shared {
             output_samples: self.counters.output_samples.load(Ordering::Relaxed),
             first_callback_ms: first.checked_sub(1),
             errors: self.errors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone(),
+            warnings: self.warnings.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone(),
         }
     }
 }
@@ -303,6 +331,7 @@ struct Output {
     quiet: TrailingQuiet,
     /// The streaming session takes no more audio.
     refused: bool,
+    drop_reported: bool,
     shared: Arc<Shared>,
 }
 
@@ -315,6 +344,26 @@ impl Output {
         log(&format!("stream error: {message}"));
         self.shared.note_error(message);
         self.json(serde_json::json!({ "type": "error", "message": message }));
+    }
+
+    fn warning(&self, message: &str) {
+        log(&format!("stream warning: {message}"));
+        Shared::note(&self.shared.warnings, message);
+        self.json(serde_json::json!({ "type": "warning", "message": message }));
+    }
+
+    /// Loss the callback side noticed since the last look.
+    fn report_loss(&mut self) {
+        let counters = &self.shared.counters;
+        let gap = counters.gap.swap(false, Ordering::AcqRel);
+        let dropped = !self.drop_reported && counters.dropped.load(Ordering::Relaxed) > 0;
+        if gap {
+            self.error("the microphone skipped audio; part of the recording is missing");
+        }
+        if dropped {
+            self.drop_reported = true;
+            self.error("audio was dropped; part of the recording is missing");
+        }
     }
 
     fn lost(&self, reason: &str) {
@@ -388,8 +437,9 @@ impl<S> Segment<S> {
         self.ring.pop_all(&mut self.scratch);
         self.pipeline.push(&self.scratch, &mut |pcm| out.block(pcm));
         for message in self.faults.try_iter() {
-            out.error(&message);
+            out.warning(&message);
         }
+        out.report_loss();
         !self.scratch.is_empty()
     }
 
@@ -443,7 +493,15 @@ fn run<B: Backend>(
             DISCARD => return,
             STOP => {
                 if let Some(segment) = segment.take() {
+                    let callbacks = &shared.counters.callbacks;
+                    let last = Duration::from_millis(shared.counters.last_callback_ms.load(Ordering::Relaxed));
+                    let silent = callbacks.load(Ordering::Relaxed) > 0
+                        && shared.now().saturating_sub(last) >= timing.silent_tail;
+                    let dead = segment.dead.clone();
                     segment.finish(out, timing.last_packet);
+                    if silent || dead.load(Ordering::Acquire) {
+                        out.error("the microphone was interrupted before the recording ended");
+                    }
                 }
                 break;
             }
@@ -498,10 +556,16 @@ fn run<B: Backend>(
         };
         let now = shared.now();
         if let Some(new) = reopened {
+            // An ended stream is reopened within moments. A stalled one was silent for seconds.
+            if stalled {
+                out.error("the microphone stopped delivering audio; part of the recording is missing");
+            }
             segment = Some(new);
             stall_at = now + timing.first_audio;
             probe_at = Duration::MAX;
-        } else if shared.mode() == RUN {
+        } else if shared.mode() != RUN {
+            out.error("the microphone was interrupted and not reopened; the end of the recording is missing");
+        } else {
             let reason = if out.refused {
                 "stream_closed"
             } else if stalled && backend.endpoint_present() {
@@ -509,6 +573,7 @@ fn run<B: Backend>(
             } else {
                 "disconnected"
             };
+            shared.note_error(&format!("microphone lost: {reason}"));
             out.lost(reason);
             linger_until = now + timing.linger;
         }
@@ -525,11 +590,11 @@ fn reopen<B: Backend>(backend: &mut B, out: &Output, timing: &Timing) -> Option<
         }
         match Segment::open(backend, &out.shared) {
             Ok((opened, segment)) => {
-                out.error(&format!("the microphone was interrupted and reopened at {} Hz", opened.rate));
+                out.warning(&format!("the microphone was interrupted and reopened at {} Hz", opened.rate));
                 return Some(segment);
             }
             Err(e) => {
-                out.error(&e.to_string());
+                out.warning(&e.to_string());
                 if matches!(e, OpenError::Denied(_)) {
                     return None;
                 }
@@ -581,8 +646,9 @@ impl Registry {
             last_ack_ms: AtomicU64::new(0),
             counters: Counters::default(),
             errors: Mutex::new(Vec::new()),
+            warnings: Mutex::new(Vec::new()),
         });
-        let mut out = Output { channel, feed, quiet: TrailingQuiet::default(), refused: false, shared: shared.clone() };
+        let mut out = Output { channel, feed, quiet: TrailingQuiet::default(), refused: false, drop_reported: false, shared: shared.clone() };
         let (ready_tx, ready) = mpsc::sync_channel(1);
         let (done_tx, done) = mpsc::sync_channel(1);
         let session_id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -651,13 +717,14 @@ impl Registry {
         }
         let stats = session.shared.stats();
         log(&format!(
-            "session {session_id} stopped callbacks={} dropped={} input_frames={} output_samples={} first_callback_ms={:?} errors={}",
+            "session {session_id} stopped callbacks={} dropped={} input_frames={} output_samples={} first_callback_ms={:?} errors={} warnings={}",
             stats.callbacks,
             stats.dropped_callbacks,
             stats.input_frames,
             stats.output_samples,
             stats.first_callback_ms,
-            stats.errors.len()
+            stats.errors.len(),
+            stats.warnings.len()
         ));
         Some(stats)
     }

@@ -98,6 +98,8 @@
   "simple.editKey": "Edit selection",
   "simple.editKeyNote": "Revises selected text only",
   "simple.micNote": "Input device for dictation",
+  "simple.nativeCapture": "原生采集（实验）",
+  "simple.nativeCaptureNote": "仅用于系统默认麦克风且实时字幕开启时。无降噪。下一次录音生效。",
   "simple.off": "Off",
   "simple.cleanup": "Light cleanup",
   "simple.cleanupNote": "Fixes punctuation, filler and repeats",

@@ -11,16 +11,31 @@ export function isWindowsWebView(): boolean {
   return typeof navigator !== 'undefined' && /Windows NT/i.test(navigator.userAgent)
 }
 
+/** The one persisted preference. Only 'on' enables; 'off' (the console rollback) and nothing disable. */
+const PREFERENCE = 'sayit.windowsDirectCapture'
+
+export function isDirectCaptureOn(): boolean {
+  try {
+    return localStorage.getItem(PREFERENCE) === 'on'
+  } catch {
+    return false
+  }
+}
+
+/** Takes effect with the next recording. Returns what is actually stored. */
+export function setDirectCaptureOn(on: boolean): boolean {
+  try {
+    localStorage.setItem(PREFERENCE, on ? 'on' : 'off')
+  } catch { /* storage unavailable: the read below says so */ }
+  return isDirectCaptureOn()
+}
+
 export function canCaptureDirect(settings: RecordingSettings): boolean {
   if (!isWindowsWebView() || !settings.streamingDisplay ||
       (settings.historyEnabled && settings.audioRetentionEnabled)) return false
   // WebView2 hashes explicit device IDs. Even unique friendly names aren't stable identities.
   if (settings.micId && settings.micId !== 'default') return false
-  try {
-    return localStorage.getItem('sayit.windowsDirectCapture') !== 'off'
-  } catch {
-    return false
-  }
+  return isDirectCaptureOn()
 }
 
 export interface DirectCapture {
@@ -51,7 +66,8 @@ export async function tryDirectCapture(
     const list = await listNativeInputs()
     const defaults = list.filter(device => device.isDefault)
     if (defaults.length !== 1 || !defaults[0].uid || defaults[0].isVirtual || !current()) return null
-    const handle = await openNativeCapture(undefined, {
+    // By ID: "the default" could name another microphone by the time Rust opens it.
+    const handle = await openNativeCapture(defaults[0].uid, {
       streamSessionId,
       onLevel(level) {
         canFallback = false

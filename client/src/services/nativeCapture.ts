@@ -34,7 +34,10 @@ export interface NativeCaptureStats {
   inputFrames: number
   outputSamples: number
   firstCallbackMs: number | null
+  /** On Windows: audio was lost, the result is incomplete. */
   errors: string[]
+  /** Windows only: harmless or recovered faults. */
+  warnings?: string[]
 }
 
 /** macOS 上录音走原生采集。单独成函数，测试里好替换。 */
@@ -90,7 +93,7 @@ export interface NativeCaptureHandle {
 }
 
 /** 不会再有数据了：设备没了 / 设备换了采样率（设备还在，重开就行）/ 数据断了两秒。 */
-export type NativeLostReason = 'disconnected' | 'invalidated' | 'stalled'
+export type NativeLostReason = 'disconnected' | 'invalidated' | 'stalled' | 'stream_closed'
 
 export interface NativeLevel {
   type: 'level'
@@ -99,7 +102,8 @@ export interface NativeLevel {
   finishedSpeaking: boolean
 }
 
-type ChannelMessage = ArrayBuffer | NativeLevel | { type: 'error' | 'lost' | 'end'; message?: string; reason?: string }
+// 'warning' needs no handling here: Rust has logged it and nothing is missing.
+type ChannelMessage = ArrayBuffer | NativeLevel | { type: 'error' | 'warning' | 'lost' | 'end'; message?: string; reason?: string }
 
 /** 收到音频后多久给 Rust 回一次信。那边太久收不到就当页面没了、关掉麦克风（见 CaptureWatch）。 */
 const ACK_INTERVAL_MS = 1000

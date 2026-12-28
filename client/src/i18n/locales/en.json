@@ -98,6 +98,8 @@
   "simple.editKey": "Edit selection",
   "simple.editKeyNote": "Revises selected text only",
   "simple.micNote": "Input device for dictation",
+  "simple.nativeCapture": "Native capture (experimental)",
+  "simple.nativeCaptureNote": "For the system default microphone with live captions. No noise suppression. Applies from the next recording.",
   "simple.off": "Off",
   "simple.cleanup": "Light cleanup",
   "simple.cleanupNote": "Fixes punctuation, filler and repeats",

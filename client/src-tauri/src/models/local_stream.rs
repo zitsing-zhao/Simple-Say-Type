@@ -889,6 +889,55 @@ pub fn local_stream_cancel(session_id: u64) {
     }
 }
 
+/// A live session for tests that deliver captured audio: the real registry and input queue, no model.
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) mod test_session {
+    use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// There is one active session per process, so tests that open one take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    pub(crate) fn turn() -> MutexGuard<'static, ()> {
+        TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) struct TestSession {
+        pub(crate) id: u64,
+        shared: Arc<Shared>,
+        _release: std::sync::mpsc::Sender<()>,
+    }
+
+    impl TestSession {
+        /// Replaces the active session, the way `local_stream_open` does.
+        pub(crate) fn open() -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let shared = Arc::new(Shared::new());
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let worker = std::thread::spawn(move || {
+                let _ = wait.recv();
+                Ok(String::new())
+            });
+            let active = Active { id, shared: Arc::clone(&shared), cancel: CancelToken::new(), worker };
+            let previous = ACTIVE.lock().unwrap().replace(active);
+            if let Some(old) = previous {
+                abandon(old);
+            }
+            Self { id, shared, _release: release }
+        }
+
+        pub(crate) fn samples(&self) -> Vec<f32> {
+            self.shared.input.lock().unwrap().samples.clone()
+        }
+    }
+
+    impl Drop for TestSession {
+        fn drop(&mut self) {
+            drop(take_if(self.id));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -896,6 +945,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn native_feed_only_appends_to_the_live_session() {
+        let _turn = test_session::turn();
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let shared = Arc::new(Shared::new());
         let (release, wait) = std::sync::mpsc::channel::<()>();

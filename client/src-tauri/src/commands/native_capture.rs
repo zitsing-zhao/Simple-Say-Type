@@ -64,6 +64,8 @@ pub struct NativeCaptureStats {
     pub output_samples: u64,
     /// 开流到第一次回调的毫秒数
     pub first_callback_ms: Option<u64>,
+    /// Windows: harmless or recovered faults. `errors` there only lists lost audio.
+    pub warnings: Vec<String>,
     /// 流运行中报的错（设备被拔掉之类）
     pub errors: Vec<String>,
 }
@@ -136,6 +138,7 @@ pub fn native_capture_list_devices() -> Result<Vec<NativeInputDevice>, String> {
 /// 打开麦克风。`device_uid` 为空 = 系统默认输入设备。
 /// 音频通过 `on_event` 推给前端：二进制消息是 16 kHz 单声道 Int16 小端 PCM；
 /// JSON 消息是 `{ type: "error", message }`（流运行中出错，不一定致命）、
+/// `{ type: "warning", message }`（Windows：不丢音频的提示；Windows 上 `error` 表示音频丢了）、
 /// `{ type: "lost", reason }`（不会再有数据了：disconnected 设备没了 / invalidated 设备换了采样率、
 /// 要重开 / stalled 数据断了）或 `{ type: "end" }`（这一路已经发完）。
 ///
@@ -519,6 +522,7 @@ mod imp {
             output_samples: totals.output_samples,
             first_callback_ms: (first > 0).then(|| first - 1),
             errors: errors.lock().map(|list| list.clone()).unwrap_or_default(),
+            warnings: Vec::new(),
         };
         write_log_line(&format!(
             "[native-capture] session {session_id} stopped callbacks={} dropped={} input_frames={} output_samples={} first_callback_ms={:?} errors={}",

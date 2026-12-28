@@ -465,7 +465,7 @@ def check_direct_ipc_trace(trace: Dict[str, Any], max_ack_gap_ms: float = 19_000
                         max_observed_ack_gap_ms = gap
                 elif ptype == "end":
                     end_seen = True
-                elif ptype not in ("error", "lost"):
+                elif ptype not in ("error", "warning", "lost"):
                     errors.append(f"event {idx}: unexpected channel payload type {ptype!r}")
         elif kind == "native_capture_ack":
             ack_count += 1
