@@ -1,10 +1,9 @@
 import { useEffect, useState, type KeyboardEvent } from 'react'
-import { ArrowRight, BookText, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { ArrowRight, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/ui/icon-button'
 import { Input } from '@/components/ui/input'
 import { useT } from '@/i18n/useT'
-import { cn } from '@/lib/utils'
 import { parseVocabulary, VOCABULARY_KEY, type VocabularyEntry } from '@/services/polish'
 import { refreshRecorderSettings } from '@/services/recorder'
 import { getSetting, setSetting } from '@/services/store'
@@ -15,7 +14,7 @@ import {
   validateVocabularyDraft,
   type VocabularyValidationError,
 } from './dictionaryModel'
-import { CardGroup, SectionLabel } from './SettingPrimitives'
+import { CardGroup, PageHeading } from './SettingPrimitives'
 
 interface EditorState {
   editingId: string | null
@@ -131,27 +130,27 @@ export function DictionaryTab() {
       : ''
 
   return (
-    <div className="space-y-3.5">
-      <div className="flex items-center justify-between gap-2 px-1">
-        <SectionLabel className="mb-0 px-0">
-          {entries.length > 0 ? `${t('simple.dict.title')} · ${countLabel}` : t('simple.dict.title')}
-        </SectionLabel>
-        {!editor && entries.length > 0 && (
-          <Button variant="outline" size="xs" onClick={openAdd}>
+    <>
+      <PageHeading aside={entries.length > 0 && <span className="simple-count">{countLabel}</span>}>
+        {t('simple.tab.dictionary')}
+      </PageHeading>
+      {loaded && entries.length > 0 && !editor && (
+        <div className="simple-dict-toolbar">
+          <Button className="simple-primary" size="sm" onClick={openAdd}>
             <Plus className="h-3.5 w-3.5" aria-hidden />
             {t('simple.dict.add')}
           </Button>
-        )}
-      </div>
+        </div>
+      )}
 
       {editor && (
-        <CardGroup className="space-y-3.5 p-3.5">
-          <p className="text-sm font-semibold leading-5 text-foreground">
+        <CardGroup className="simple-dict-editor space-y-3.5">
+          <h2 className="text-sm font-semibold leading-5 text-foreground">
             {t(editor.editingId ? 'simple.dict.formEditTitle' : 'simple.dict.formAddTitle')}
-          </p>
+          </h2>
 
           <div className="space-y-1.5">
-            <label htmlFor="dict-term" className="block text-xs font-medium text-foreground">
+            <label htmlFor="dict-term" className="simple-field-label">
               {t('simple.dict.termLabel')}
             </label>
             <Input
@@ -159,19 +158,20 @@ export function DictionaryTab() {
               autoFocus
               value={editor.term}
               aria-invalid={Boolean(errorText)}
+              aria-describedby={errorText ? 'dict-term-error' : undefined}
               placeholder={t('simple.dict.termPlaceholder')}
               onChange={(e) => setEditor({ ...editor, term: e.target.value, error: null })}
               onKeyDown={(e) => { if (e.key === 'Enter') void handleSubmit() }}
             />
             {errorText && (
-              <p className="text-xs leading-4 text-destructive-strong" role="alert">
+              <p id="dict-term-error" className="text-xs leading-4 text-destructive-strong" role="alert">
                 {errorText}
               </p>
             )}
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="dict-aliases" className="block text-xs font-medium text-foreground">
+            <label htmlFor="dict-aliases" className="simple-field-label">
               {t('simple.dict.aliasesLabel')}
             </label>
             {editor.aliases.length > 0 && (
@@ -179,14 +179,14 @@ export function DictionaryTab() {
                 {editor.aliases.map((alias) => (
                   <span
                     key={alias}
-                    className="inline-flex items-center gap-1 rounded-md border border-border bg-panel px-2 py-0.5 text-xs text-foreground"
+                    className="simple-alias"
                   >
-                    <span>{alias}</span>
+                    <span className="[overflow-wrap:anywhere]">{alias}</span>
                     <button
                       type="button"
                       onClick={() => removeAlias(alias)}
                       aria-label={t('simple.dict.removeAliasAria', { alias })}
-                      className="rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="simple-remove-alias"
                     >
                       <X className="h-3 w-3" aria-hidden />
                     </button>
@@ -209,7 +209,7 @@ export function DictionaryTab() {
             <p id="dict-match-label" className="text-xs font-medium text-foreground">
               {t('simple.dict.matchLabel')}
             </p>
-            <div role="radiogroup" aria-labelledby="dict-match-label" className="grid grid-cols-1 gap-2">
+            <div role="radiogroup" aria-labelledby="dict-match-label" className="simple-dict-matches">
               {(
                 [
                   {
@@ -226,34 +226,17 @@ export function DictionaryTab() {
               ).map((option) => {
                 const selected = editor.match === option.value
                 return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    onClick={() => setEditor({ ...editor, match: option.value })}
-                    className={cn(
-                      'flex items-start gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors',
-                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card',
-                      selected
-                        ? 'border-foreground bg-panel'
-                        : 'border-border bg-card hover:bg-accent/40',
-                    )}
-                  >
-                    <span
-                      aria-hidden
-                      className={cn(
-                        'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border',
-                        selected ? 'border-foreground' : 'border-muted-foreground',
-                      )}
-                    >
-                      {selected && <span className="h-2 w-2 rounded-full bg-foreground" />}
-                    </span>
+                  <label key={option.value} className="simple-match-choice">
+                    <input type="radio" name="dictionary-match" checked={selected}
+                      aria-describedby={`dict-match-${option.value}-note`}
+                      onChange={() => setEditor({ ...editor, match: option.value })} />
                     <span className="min-w-0">
-                      <span className="block text-xs font-medium leading-4 text-foreground">{option.title}</span>
-                      <span className="mt-0.5 block text-2xs leading-4 text-muted-foreground">{option.desc}</span>
+                      <span className="block text-xs font-semibold">{option.title}</span>
+                      <span id={`dict-match-${option.value}-note`} className="block text-xs text-muted-foreground">
+                        {option.desc}
+                      </span>
                     </span>
-                  </button>
+                  </label>
                 )
               })}
             </div>
@@ -263,7 +246,7 @@ export function DictionaryTab() {
             <Button variant="ghost" size="sm" onClick={() => setEditor(null)}>
               {t('simple.dict.cancel')}
             </Button>
-            <Button size="sm" onClick={() => { void handleSubmit() }}>
+            <Button className="simple-primary" size="sm" onClick={() => { void handleSubmit() }}>
               {t('simple.dict.save')}
             </Button>
           </div>
@@ -271,36 +254,27 @@ export function DictionaryTab() {
       )}
 
       {loaded && entries.length === 0 && !editor && (
-        <CardGroup className="flex flex-col items-center px-5 py-8 text-center">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-panel text-muted-foreground">
-            <BookText className="h-5 w-5" aria-hidden />
+        <div className="simple-dict-empty">
+          <div className="simple-dict-example" aria-label="For example, replace Cloud with Claude">
+            <span>Cloud</span><ArrowRight size={17} aria-hidden /><strong>Claude</strong>
           </div>
-          <p className="mt-3 text-sm font-semibold leading-5 text-foreground">
-            {t('simple.dict.emptyTitle')}
-          </p>
-          <p className="mt-1 max-w-xs text-xs leading-5 text-muted-foreground">
-            {t('simple.dict.emptyNote')}
-          </p>
-          <div className="mt-3.5 inline-flex items-center gap-1.5 rounded-lg border border-border bg-panel px-2.5 py-1 text-2xs text-muted-foreground">
-            <span>Cloud</span>
-            <ArrowRight className="h-3 w-3" aria-hidden />
-            <span className="font-medium text-foreground">Claude</span>
-          </div>
-          <Button size="sm" className="mt-4" onClick={openAdd}>
+          <h2>{t('simple.dict.emptyTitle')}</h2>
+          <p>{t('simple.dict.emptyNote')}</p>
+          <Button className="simple-primary mt-4" size="sm" onClick={openAdd}>
             <Plus className="h-3.5 w-3.5" aria-hidden />
             {t('simple.dict.add')}
           </Button>
-        </CardGroup>
+        </div>
       )}
 
       {entries.length > 0 && (
         <CardGroup divided>
           {entries.map((entry) => (
-            <div key={entry.id} className="flex items-start justify-between gap-2.5 px-3.5 py-3">
+            <div key={entry.id} className="simple-dict-entry">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium leading-5 text-foreground">{entry.term}</span>
-                  <span className="rounded-full bg-panel px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+                  <span className="text-sm font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">{entry.term}</span>
+                  <span className="simple-dict-match-tag">
                     {t(entry.match === 'context' ? 'simple.dict.badgeContext' : 'simple.dict.badgeAlways')}
                   </span>
                 </div>
@@ -309,14 +283,14 @@ export function DictionaryTab() {
                     {entry.aliases.map((alias) => (
                       <span
                         key={alias}
-                        className="rounded-md bg-panel px-1.5 py-0.5 text-xs leading-4 text-muted-foreground"
+                        className="simple-alias [overflow-wrap:anywhere]"
                       >
                         {alias}
                       </span>
                     ))}
                   </div>
                 ) : (
-                  <p className="mt-1 text-2xs leading-4 text-muted-foreground">
+                  <p className="mt-1 text-xs leading-4 text-muted-foreground">
                     {t('simple.dict.noAliases')}
                   </p>
                 )}
@@ -343,6 +317,6 @@ export function DictionaryTab() {
           ))}
         </CardGroup>
       )}
-    </div>
+    </>
   )
 }

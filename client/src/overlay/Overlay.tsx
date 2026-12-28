@@ -10,6 +10,7 @@ import { IS_MAC } from '@/lib/platform'
 import { prefersReducedMotion, usePillMorph } from './pillMorph'
 import { CAPTION_FADE_OUT_MS, CaptionBubble } from './CaptionBubble'
 import { useLingeringCaption } from './smoothCaption'
+import './overlay.css'
 
 /**
  * `blank` renders nothing and is emitted right before native `hide()` so the
@@ -393,7 +394,6 @@ export default function Overlay() {
     () => formatRecordingTimer(elapsedSec),
     [elapsedSec],
   )
-  const urgent = inCountdown && remainingSec <= 10
   const normalizedBars = barCount === bars.length
     ? bars
     : Array.from({ length: barCount }, (_, index) => bars[index] ?? 3)
@@ -417,7 +417,7 @@ export default function Overlay() {
   }, [normalizedBars, barBudget])
 
   const timerColor = inCountdown
-    ? (urgent ? '#fb923c' : '#fbbf24')
+    ? 'var(--overlay-warning)'
     : 'var(--overlay-text-muted)'
 
   const handleCopyFallback = async (source: 'button' | 'hotkey' = 'button') => {
@@ -520,13 +520,13 @@ export default function Overlay() {
   return (
     <div
       ref={rootRef}
-      className="pointer-events-none flex h-full items-end justify-center pb-4"
+      className="simple-overlay pointer-events-none flex h-full items-end justify-center pb-4"
       style={concealed ? { opacity: 0 } : undefined}
     >
       {state === 'blank' ? null : state === 'fallback' ? (
         <div
           data-overlay-content
-          className="pointer-events-auto flex w-full max-w-[520px] flex-col rounded-xl px-4 py-3.5"
+          className="simple-overlay-card pointer-events-auto flex w-full max-w-[520px] flex-col rounded-xl px-4 py-3.5"
           style={{
             background: 'var(--overlay-bg)',
             color: 'var(--overlay-text)',
@@ -536,10 +536,10 @@ export default function Overlay() {
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
-              <span className="block text-xs font-medium tracking-wide" style={{ color: 'var(--overlay-text)' }}>
+              <span className="simple-overlay-card-label" style={{ color: 'var(--overlay-text)' }}>
                 {t('overlay.recognizedText')}
               </span>
-              <span className="block text-xs leading-4" style={{ color: copyError ? '#fca5a5' : 'var(--overlay-text-muted)', textWrap: 'pretty' }}>
+              <span className="block text-xs leading-4" style={{ color: copyError ? 'var(--overlay-error)' : 'var(--overlay-text-muted)', textWrap: 'pretty' }}>
                 {copyError
                   ? t('overlay.copyFailedHint')
                   : fallbackReason === 'insertion_timeout'
@@ -561,10 +561,8 @@ export default function Overlay() {
                   type="button"
                   onClick={() => { void handleAllowDirectInsert() }}
                   title={t('overlay.alwaysInsertTitle', { app: fallbackProcess })}
-                  className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${fallbackNudge
-                    ? 'border-sky-400/50 bg-sky-500/20 font-medium text-white hover:bg-sky-500/30'
-                    : 'border-white/15 bg-white/5 text-white/85 hover:bg-white/15 hover:text-white'
-                    }`}
+                  className="simple-overlay-button px-2.5"
+                  data-tone={fallbackNudge ? 'accent' : undefined}
                 >
                   {t('overlay.alwaysInsert')}
                 </button>
@@ -575,10 +573,8 @@ export default function Overlay() {
                 title={copied ? t('overlay.copied') : t(IS_MAC ? 'overlay.copyTextWithHotkeyMac' : 'overlay.copyTextWithHotkey')}
                 aria-label={copied ? t('overlay.copied') : t('overlay.copyText')}
                 aria-keyshortcuts={IS_MAC ? 'Meta+C' : 'Control+C'}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${copied
-                  ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
-                  }`}
+                className="simple-overlay-button gap-1.5 px-2.5"
+                data-tone={copied ? 'success' : undefined}
               >
                 {copied ? <SuccessCheck className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" aria-hidden />}
                 <span>{copied ? t('overlay.copied') : t('overlay.copy')}</span>
@@ -588,7 +584,7 @@ export default function Overlay() {
                 onClick={handleDismissCard}
                 title={t('window.close')}
                 aria-label={t('overlay.dismissAria')}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/75 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                className="simple-overlay-button w-8"
               >
                 <X className="h-4 w-4" aria-hidden />
               </button>
@@ -598,7 +594,7 @@ export default function Overlay() {
             className="mt-3 flex-1 overflow-hidden rounded-lg border px-3 py-2.5"
             style={{
               background: 'var(--overlay-surface)',
-              borderColor: 'rgba(255, 255, 255, 0.08)',
+              borderColor: 'var(--overlay-border)',
             }}
           >
             <p className="max-h-24 overflow-auto pr-1 text-sm leading-6 select-text">
@@ -609,7 +605,7 @@ export default function Overlay() {
       ) : state === 'answer' ? (
         <div
           data-overlay-content
-          className="pointer-events-auto flex w-full max-w-[560px] flex-col rounded-xl px-4 py-4"
+          className="simple-overlay-card pointer-events-auto flex w-full max-w-[560px] flex-col rounded-xl px-4 py-4"
           style={{
             background: 'var(--overlay-bg)',
             color: 'var(--overlay-text)',
@@ -618,7 +614,7 @@ export default function Overlay() {
           }}
         >
           <div className="flex h-8 items-center justify-between gap-3">
-            <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium tracking-wider" style={{ color: 'var(--overlay-text-muted)' }}>
+            <span className="simple-overlay-card-label flex min-w-0 items-center gap-1.5" style={{ color: 'var(--overlay-text-muted)' }}>
               <Sparkles aria-hidden className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
               {t('overlay.answerTitle')}
             </span>
@@ -628,10 +624,8 @@ export default function Overlay() {
                 onClick={() => { void handleCopyAnswer() }}
                 title={copied ? t('overlay.copied') : t('overlay.copyAnswer')}
                 aria-label={t('overlay.copyAnswer')}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 ${copied
-                  ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                  : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
-                  }`}
+                className="simple-overlay-button w-8"
+                data-tone={copied ? 'success' : undefined}
               >
                 {copied ? <SuccessCheck className="h-4 w-4" /> : <Copy className="h-4 w-4" aria-hidden />}
               </button>
@@ -640,7 +634,7 @@ export default function Overlay() {
                 onClick={handleDismissCard}
                 title={t('window.close')}
                 aria-label={t('overlay.dismissAria')}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/75 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                className="simple-overlay-button w-8"
               >
                 <X className="h-4 w-4" aria-hidden />
               </button>
@@ -653,7 +647,7 @@ export default function Overlay() {
             className="mt-3 overflow-hidden rounded-lg border px-3 py-3"
             style={{
               background: 'var(--overlay-surface)',
-              borderColor: 'rgba(255, 255, 255, 0.08)',
+              borderColor: 'var(--overlay-border)',
             }}
           >
             <p className="max-h-[270px] overflow-auto whitespace-pre-wrap break-words pr-1 text-sm leading-6 select-text">
@@ -678,7 +672,7 @@ export default function Overlay() {
             </div>
           )}
           {(answerNote || copyError) && (
-            <p className="mt-2 text-xs leading-4" style={{ color: copyError ? '#fca5a5' : 'var(--overlay-text-muted)' }}>
+            <p className="mt-2 text-xs leading-4" style={{ color: copyError ? 'var(--overlay-error)' : 'var(--overlay-text-muted)' }}>
               {copyError ? t('overlay.copyFailedHint') : answerNote}
             </p>
           )}
@@ -686,7 +680,7 @@ export default function Overlay() {
       ) : state === 'failure' ? (
         <div
           data-overlay-content
-          className="pointer-events-auto relative grid w-full max-w-[480px] grid-cols-[auto_1fr] items-start gap-x-2.5 rounded-xl px-4 py-3.5"
+          className="simple-overlay-card pointer-events-auto relative grid w-full max-w-[480px] grid-cols-[auto_1fr] items-start gap-x-2.5 rounded-xl px-4 py-3.5"
           style={{
             background: 'var(--overlay-bg)',
             color: 'var(--overlay-text)',
@@ -694,7 +688,7 @@ export default function Overlay() {
             backdropFilter: 'blur(12px)',
           }}
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" aria-hidden />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--overlay-error)]" aria-hidden />
           <span className="min-w-0 pr-9 text-sm font-medium leading-5">
             {failureTitle || t('overlay.genericError')}
           </span>
@@ -703,7 +697,7 @@ export default function Overlay() {
             onClick={handleDismissCard}
             title={t('window.close')}
             aria-label={t('overlay.dismissAria')}
-            className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white/75 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            className="absolute right-3 top-3 simple-overlay-button w-8"
           >
             <X className="h-4 w-4" aria-hidden />
           </button>
@@ -733,7 +727,7 @@ export default function Overlay() {
         >
           {showModeHint && (
             <div
-              className="pointer-events-none flex min-w-0 max-w-[calc(100vw-16px)] items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full px-2.5 py-1"
+              className="simple-overlay-mode pointer-events-none flex min-w-0 max-w-[calc(100vw-16px)] items-center gap-1.5 overflow-hidden whitespace-nowrap px-2.5 py-1"
               style={{
                 background: 'var(--overlay-bg)',
                 color: 'var(--overlay-text)',
@@ -742,7 +736,7 @@ export default function Overlay() {
               }}
             >
               <Sparkles className="h-3 w-3 shrink-0" strokeWidth={2} style={{ color: 'var(--overlay-text-muted)' }} aria-hidden />
-              <span className="shrink-0 text-2xs font-medium" style={{ color: 'var(--overlay-text)' }}>
+              <span className="truncate text-2xs font-medium" style={{ color: 'var(--overlay-text)' }}>
                 {modeLabel}
               </span>
             </div>
@@ -752,17 +746,15 @@ export default function Overlay() {
 
           <div
             ref={pillRef}
-            className={`relative flex max-w-[calc(100vw-8px)] items-center overflow-hidden whitespace-nowrap rounded-full px-3.5 py-2${recordingPhase && recordingVisualPhase === 'preparing' ? ' overlay-pill-recording-waiting' : ''}${recordingPhase && recordingVisualPhase === 'listening' ? ' overlay-pill-recording-listening' : ''}`}
+            className={`simple-overlay-pill relative flex max-w-[calc(100vw-8px)] items-center overflow-hidden whitespace-nowrap${recordingPhase && recordingVisualPhase === 'preparing' ? ' overlay-pill-recording-waiting' : ''}${recordingPhase && recordingVisualPhase === 'listening' ? ' overlay-pill-recording-listening' : ''}`}
             style={{
-              minHeight: '36px',
-              boxShadow: recordingPhase && recordingVisualPhase === 'preparing' ? undefined : 'var(--overlay-shadow)',
               ...((recordingPhase || state === 'thinking') && baseWidth > 0 ? { maxWidth: `min(calc(100vw - 8px), ${baseWidth - 8}px)` } : {}),
             }}
           >
             <span
               key={presentationId}
               aria-hidden
-              className="overlay-pill-surface overlay-pill-surface-enter absolute inset-0 rounded-full"
+              className="overlay-pill-surface overlay-pill-surface-enter absolute inset-0"
               style={{
                 background: 'var(--overlay-bg)',
                 boxShadow: 'inset 0 0 0 1px var(--overlay-border)',
@@ -775,7 +767,7 @@ export default function Overlay() {
                 className="overlay-recording-stage relative z-[1] min-w-0"
                 style={{ color: 'var(--overlay-text)' }}
               >
-                <div className="overlay-preparing-indicator" aria-hidden>
+                <div className="overlay-preparing-indicator" aria-hidden={recordingVisualPhase !== 'preparing'}>
                   {[0, 1, 2].map((index) => (
                     <span
                       key={index}
@@ -783,6 +775,7 @@ export default function Overlay() {
                       style={{ animationDelay: `${index * 110}ms` }}
                     />
                   ))}
+                  <span className="simple-overlay-stage-label">Preparing mic</span>
                 </div>
                 <div
                   className="overlay-recording-content flex min-w-0 items-center gap-2"
@@ -792,28 +785,28 @@ export default function Overlay() {
                     <div
                       key={warning}
                       className="overlay-attention flex items-center gap-1.5 whitespace-nowrap text-xs font-medium"
-                      style={{ height: '20px', color: '#fca5a5' }}
+                      style={{ height: '20px', color: 'var(--overlay-error)' }}
                     >
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden />
-                      <span>{warning}</span>
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-error)]" aria-hidden />
+                      <span className="truncate">{warning}</span>
                     </div>
                   ) : (
                     <>
                       <span
                         aria-hidden
-                        className={`h-2 w-2 shrink-0 rounded-full${reduceMotion ? '' : ' overlay-breathe'}`}
-                        style={{ backgroundColor: '#f87171' }}
+                        className="simple-overlay-record-mark"
                       />
-                      <div className="flex min-w-0 items-center gap-[2.5px] overflow-hidden" style={{ height: '18px' }}>
+                      {!warning && <span className="simple-overlay-stage-label">Listening</span>}
+                      <div className="simple-overlay-meter" aria-hidden>
                         {visibleBars.map((height, index) => {
                           const clamped = Math.min(15, Math.max(3, height * 0.85))
                           const level = (clamped - 3) / 12
                           return (
                             <span
                               key={index}
-                              className="block w-[2px] rounded-full"
+                              className="block w-[2px] rounded-[1px]"
                               style={{
-                                backgroundColor: 'var(--overlay-text)',
+                                backgroundColor: 'currentColor',
                                 height: `${clamped}px`,
                                 opacity: 0.34 + level * 0.62,
                                 transition: reduceMotion ? undefined : 'height 65ms ease-out, opacity 65ms ease-out',
@@ -824,14 +817,15 @@ export default function Overlay() {
                       </div>
                       {showDuration && (
                         <span
-                          className={`shrink-0 whitespace-nowrap text-right font-mono tabular-nums text-xs${inCountdown ? ' font-medium' : ''}${urgent ? ' overlay-breathe' : ''}`}
+                          className="simple-overlay-timer"
+                          data-urgent={inCountdown && remainingSec <= 10}
                           style={{ color: timerColor }}
                         >
                           {timerText}
                         </span>
                       )}
                       {warning && (
-                        <span key={warning} className="overlay-attention shrink-0 whitespace-nowrap text-xs" style={{ color: '#fbbf24' }}>
+                        <span key={warning} className="min-w-0 truncate text-xs" style={{ color: 'var(--overlay-warning)' }}>
                           {warning}
                         </span>
                       )}
@@ -842,26 +836,27 @@ export default function Overlay() {
             ) : (
               <div
                 key={pillContentKey ?? pillMorphKey}
+                role="status"
                 className={`relative z-[1] flex min-w-0 items-center${animatePillContent ? ' overlay-pill-content-enter' : ''}`}
                 style={{ color: 'var(--overlay-text)' }}
               >
                 {state === 'thinking' && (
                   <div className="flex items-center gap-2">
                     <div
-                      className="relative h-1 w-9 overflow-hidden rounded-full bg-white/15"
+                      className="simple-overlay-progress relative h-1 w-9 overflow-hidden"
                       style={{ '--estimate': `${thinkingDuration}s` } as CSSProperties}
                     >
                       <div className="overlay-progress-estimate absolute inset-0">
                         <div
                           className="overlay-progress-creep absolute inset-0 rounded-full"
-                          style={{ backgroundColor: 'rgba(243, 244, 246, 0.88)' }}
+                          style={{ backgroundColor: 'var(--overlay-meter)' }}
                         />
                       </div>
                       <div className="overlay-progress-sheen absolute inset-y-0 left-0 rounded-full" aria-hidden />
                     </div>
                     <span className="flex items-center gap-1.5 text-xs font-medium whitespace-nowrap" style={{ color: 'var(--overlay-text)' }}>
                       {thinkingAi && thinkingNote !== 'late' && (
-                        <Sparkles aria-hidden className="overlay-ai-sparkle h-3.5 w-3.5 shrink-0" strokeWidth={2} style={{ color: 'var(--overlay-text-muted)' }} />
+                        <Sparkles aria-hidden className="h-3.5 w-3.5 shrink-0" strokeWidth={2} style={{ color: 'var(--overlay-text-muted)' }} />
                       )}
                       {thinkingLabel}
                     </span>
@@ -870,7 +865,7 @@ export default function Overlay() {
 
                 {state === 'inserted' && (
                   <div className="flex items-center gap-1.5">
-                    <SuccessCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <SuccessCheck className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-success)]" />
                     <span className="whitespace-nowrap text-xs font-medium" style={{ color: 'var(--overlay-text)' }}>
                       {toastText || t('overlay.inserted')}
                     </span>
@@ -888,8 +883,8 @@ export default function Overlay() {
 
                 {state === 'error' && (
                   <div className="flex items-center gap-1.5">
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden />
-                    <span className="text-xs font-medium" style={{ color: '#fecaca' }}>
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-error)]" aria-hidden />
+                    <span className="text-xs font-medium" style={{ color: 'var(--overlay-error)' }}>
                       {errorMessage || t('overlay.genericError')}
                     </span>
                   </div>
@@ -899,15 +894,15 @@ export default function Overlay() {
                   <div className="flex items-center gap-1.5">
                     {toastTone === 'success' ? (
                       <>
-                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden />
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-success)]" aria-hidden />
                         <span className="whitespace-nowrap text-xs font-medium" style={{ color: 'var(--overlay-text)' }}>
                           {toastText}
                         </span>
                       </>
                     ) : toastTone === 'warn' ? (
                       <>
-                        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
-                        <span className="whitespace-nowrap text-xs font-medium" style={{ color: '#fde68a' }}>
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-warning)]" aria-hidden />
+                        <span className="whitespace-nowrap text-xs font-medium" style={{ color: 'var(--overlay-warning)' }}>
                           {toastText}
                         </span>
                       </>

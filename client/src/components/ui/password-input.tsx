@@ -20,6 +20,7 @@ interface PasswordInputProps {
   /** 回车提交。省略则回车无行为 */
   onSubmit?: () => void
   placeholder?: string
+  autoFocus?: boolean
   className?: string
 }
 
@@ -30,6 +31,7 @@ export function PasswordInput({
   onChange,
   onSubmit,
   placeholder,
+  autoFocus,
   className,
 }: PasswordInputProps) {
   const t = useT()
@@ -39,6 +41,7 @@ export function PasswordInput({
     <div className="relative">
       <input
         id={id}
+        autoFocus={autoFocus}
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={(e) => onChange(e.target.value)}

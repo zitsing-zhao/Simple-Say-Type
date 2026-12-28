@@ -1,11 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Check, ExternalLink, KeyRound, Loader2 } from 'lucide-react'
-import { open as openExternal } from '@tauri-apps/plugin-shell'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { AlertCircle, Check, Loader2 } from 'lucide-react'
+
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { PasswordInput } from '@/components/ui/password-input'
-import { Segmented } from '@/components/ui/segmented'
-import { Select } from '@/components/ui/select'
+
 import { useT } from '@/i18n/useT'
 import { describeProviderError } from '@/lib/errorMessages'
 import * as bridge from '@/services/bridge'
@@ -29,7 +27,8 @@ import {
   switchProviderDraft,
   type ProviderDraft,
 } from './aiProviderModel'
-import { CardGroup, SectionLabel } from './SettingPrimitives'
+import { ApiKeyRow } from './ApiKeyRow'
+import { CardGroup, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
 
 type TestState =
   | { kind: 'idle' }
@@ -42,7 +41,7 @@ function normalizeStyle(value: unknown): PolishStyle {
   return DEFAULT_POLISH_STYLE
 }
 
-export function PolishTab() {
+export function PolishTab({ polishFallback }: { polishFallback?: ReactNode }) {
   const t = useT()
   const [style, setStyle] = useState<PolishStyle>(DEFAULT_POLISH_STYLE)
   const [styleLoaded, setStyleLoaded] = useState(false)
@@ -167,8 +166,8 @@ export function PolishTab() {
     }
 
     setTestState({ kind: 'testing' })
-    await flushDraft(draft)
     try {
+      await flushDraft(draft)
       const result = await bridge.invoke<{ ok: boolean; message: string }>(
         'test_ai_connection',
         buildConnectionTestRequest(draft),
@@ -195,62 +194,42 @@ export function PolishTab() {
   }))
 
   return (
-    <div className="space-y-3">
+    <>
+      <PageHeading>{t('simple.tab.polish')}</PageHeading>
       <section aria-labelledby="polish-style-heading">
-        <SectionLabel>
-          <span id="polish-style-heading">{t('simple.polish.sectionStyle')}</span>
-        </SectionLabel>
-        <CardGroup className="p-3">
-          <Segmented<PolishStyle>
-            labelledBy="polish-style-heading"
-            value={style}
-            onChange={(next) => { void handleStyleChange(next) }}
-            variant="track"
-            size="sm"
-            animated={styleLoaded}
-            className="grid w-full grid-cols-3"
-            options={[
-              { value: 'raw', label: t('simple.polish.styleRaw') },
-              { value: 'light', label: t('simple.polish.styleLight') },
-              { value: 'smart', label: t('simple.polish.styleSmart') },
-            ]}
-          />
-          <p className="mt-2 text-xs leading-5 text-foreground">{styleDesc}</p>
-          <p className="mt-1.5 border-t border-divider pt-1.5 text-xs leading-4 text-muted-foreground">
-            {t('simple.polish.noKeyNote')}
-          </p>
-        </CardGroup>
+        <SectionLabel><span id="polish-style-heading">Output style</span></SectionLabel>
+        <div className="simple-choices" role="radiogroup" aria-labelledby="polish-style-heading" aria-describedby="polish-style-note">
+          {([
+            { value: 'raw', label: t('simple.polish.styleRaw') },
+            { value: 'light', label: t('simple.polish.styleLight') },
+            { value: 'smart', label: 'Smart Natural' },
+          ] as const).map(({ value, label }) => (
+            <label key={value} className="simple-choice">
+              <input type="radio" name="polish-style" checked={style === value} disabled={!styleLoaded}
+                onChange={() => { void handleStyleChange(value) }} />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+        <p id="polish-style-note" className="simple-style-note" aria-live="polite">
+          {styleDesc}
+        </p>
+        {style !== 'raw' && !keySaved && <p className="simple-style-key-note">{t('simple.polish.noKeyNote')}</p>}
       </section>
 
-      <section aria-labelledby="ai-provider-heading">
-        <SectionLabel>
-          <span id="ai-provider-heading">{t('simple.polish.sectionProvider')}</span>
-        </SectionLabel>
+      <section className="simple-section" aria-labelledby="ai-provider-heading">
+        <SectionLabel><span id="ai-provider-heading">{t('simple.polish.sectionProvider')}</span></SectionLabel>
         <CardGroup divided>
-          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <div className="min-w-0">
-              <p id="ai-provider-label" className="text-sm font-medium leading-5 text-foreground">
-                {t('simple.polish.providerLabel')}
-              </p>
-              {!providerInfo.urlEditable && providerInfo.defaultUrl && (
-                <p className="mt-0.5 truncate text-2xs leading-4 text-muted-foreground">
-                  {formatEndpointHost(providerInfo.defaultUrl)}
-                </p>
-              )}
-            </div>
-            <Select
-              value={draft.provider}
-              onChange={(value) => { void handleProviderChange(value) }}
-              options={providerOptions}
-              labelledBy="ai-provider-label"
-              menuAlign="end"
-              className="w-40 shrink-0"
-            />
-          </div>
+          <SettingRow id="ai-provider-label" title={t('simple.polish.providerLabel')}
+            note={!providerInfo.urlEditable && providerInfo.defaultUrl
+              ? formatEndpointHost(providerInfo.defaultUrl) : undefined}>
+            <SettingSelect value={draft.provider} options={providerOptions} labelledBy="ai-provider-label"
+              onChange={(value) => { void handleProviderChange(value) }} />
+          </SettingRow>
 
           {providerInfo.urlEditable && (
-            <div className="space-y-1 px-3.5 py-2.5">
-              <label htmlFor="ai-api-url" className="block text-xs font-medium text-foreground">
+            <div className="simple-field">
+              <label htmlFor="ai-api-url" className="simple-field-label">
                 {t('simple.polish.addressLabel')}
               </label>
               <Input
@@ -268,8 +247,8 @@ export function PolishTab() {
             </div>
           )}
 
-          <div className="space-y-1 px-3.5 py-2.5">
-            <label htmlFor="ai-model" className="block text-xs font-medium text-foreground">
+          <div className="simple-field">
+            <label htmlFor="ai-model" className="simple-field-label">
               {t('simple.polish.modelLabel')}
             </label>
             <Input
@@ -285,103 +264,33 @@ export function PolishTab() {
             />
           </div>
 
-          <div className="space-y-1.5 px-3.5 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <label htmlFor="ai-api-key" className="text-xs font-medium text-foreground">
-                {t('simple.polish.keyLabel')}
-              </label>
-              {providerInfo.keyUrl && (
-                <button
-                  type="button"
-                  onClick={() => { void openExternal(providerInfo.keyUrl) }}
-                  className="inline-flex items-center gap-1 rounded text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <span>{t('simple.polish.getKey')}</span>
-                  <ExternalLink className="h-3 w-3" aria-hidden />
-                </button>
-              )}
-            </div>
+          <ApiKeyRow
+            id="ai-api-key"
+            keyUrl={providerInfo.keyUrl}
+            keySaved={keySaved}
+            replacingKey={replacingKey}
+            keyInput={keyInput}
+            savingKey={savingKey}
+            secretError={secretError}
+            onChange={(value) => {
+              setKeyInput(value)
+              setSecretError('')
+            }}
+            onSave={() => { void handleSaveKey() }}
+            onReplace={() => {
+              setReplacingKey(true)
+              setKeyInput('')
+              setSecretError('')
+            }}
+            onRemove={() => { void handleRemoveKey() }}
+            onCancel={() => {
+              setReplacingKey(false)
+              setKeyInput('')
+              setSecretError('')
+            }}
+          />
 
-            {keySaved && !replacingKey ? (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-panel px-2.5 py-1.5">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-success-strong">
-                    <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                    {t('simple.polish.keySavedLabel')}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => {
-                        setReplacingKey(true)
-                        setKeyInput('')
-                        setSecretError('')
-                      }}
-                    >
-                      {t('simple.polish.keyReplace')}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => { void handleRemoveKey() }}
-                      className="text-muted-foreground hover:text-destructive-strong"
-                    >
-                      {t('simple.polish.keyRemove')}
-                    </Button>
-                  </div>
-                </div>
-                <p className="text-2xs leading-4 text-muted-foreground">
-                  {t('simple.polish.keySavedNote')}
-                </p>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <PasswordInput
-                    id="ai-api-key"
-                    label={t('simple.polish.keyLabel')}
-                    value={keyInput}
-                    placeholder={t('simple.polish.keyPlaceholder')}
-                    onChange={(value) => {
-                      setKeyInput(value)
-                      setSecretError('')
-                    }}
-                    onSubmit={() => { void handleSaveKey() }}
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  disabled={!keyInput.trim() || savingKey}
-                  onClick={() => { void handleSaveKey() }}
-                >
-                  {t('simple.polish.save')}
-                </Button>
-                {replacingKey && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setReplacingKey(false)
-                      setKeyInput('')
-                      setSecretError('')
-                    }}
-                  >
-                    {t('simple.polish.keyCancel')}
-                  </Button>
-                )}
-              </div>
-            )}
-
-            {secretError && (
-              <p className="flex items-start gap-1.5 text-xs leading-4 text-destructive-strong" role="alert">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-                <span>{secretError}</span>
-              </p>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+          <div className="simple-test-row">
             <div className="min-w-0 flex-1 text-xs leading-4" aria-live="polite">
               {testState.kind === 'testing' && (
                 <span className="inline-flex items-center gap-1.5 text-muted-foreground">
@@ -403,7 +312,6 @@ export function PolishTab() {
               )}
               {testState.kind === 'idle' && !keySaved && (
                 <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  <KeyRound className="h-3.5 w-3.5 shrink-0" aria-hidden />
                   {t('simple.polish.testNeedKey')}
                 </span>
               )}
@@ -420,6 +328,7 @@ export function PolishTab() {
           </div>
         </CardGroup>
       </section>
-    </div>
+      {polishFallback}
+    </>
   )
 }
