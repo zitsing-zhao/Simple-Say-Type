@@ -104,3 +104,13 @@ observations. An interrupted page may produce no line.
 | `insertVerified` | Return with native success, no uncertainty and explicit `verify=changed`. A changed fingerprint or length does not prove exact text or expose the time of paint. |
 
 For deterministic mock checks from `client`, run `npm test -- src/services/recorder src/services/transcription/__tests__/localProviderStream.test.ts --silent` and `npx --no-install tsc --noEmit`.
+
+## Idle unload default
+
+The unset default is `0` (the model stays loaded, as in V3). The idle-unload mechanism, saved
+preferences and early preload are in place, but moving the default to 10 minutes needs a cold-disk
+reload measurement first, which has not been done.
+
+To opt in for a test there is **no supported control in the shipped app**: `main.tsx` renders
+`SimpleApp`, which has no idle-unload setting. The 10 / 30 / 60 dropdown exists only in the older
+full settings screen (`LocalModeAdvancedSection`), which the app does not render.

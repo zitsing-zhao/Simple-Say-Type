@@ -125,6 +125,7 @@ export class HistoryWriter {
         return 'none'
       }
       this.pending = { runId, ...artifact }
+      if (this.audioArchive.isRevoked(runId)) artifact.audioFilePath = undefined
       await addHistory({
         ...params.historyMeta,
         id: artifact.recordId,
@@ -144,6 +145,7 @@ export class HistoryWriter {
         aiStatus: params.aiStatus,
         audioFilePath: artifact.audioFilePath,
       })
+      await this.commitAudio(runId, artifact)
       // 写入后再验一次：取消可能发生在 addHistory 期间。
       if (this.isRunCanceled(runId)) {
         await this.discard(artifact)
@@ -173,6 +175,15 @@ export class HistoryWriter {
       })
       return 'none'
     }
+  }
+
+  /** After the record is written: undo the audio link if a switch went off during the write. */
+  private async commitAudio(runId: number, artifact: { recordId: string; audioFilePath?: string }) {
+    if (this.audioArchive.isRevoked(runId) && artifact.audioFilePath) {
+      artifact.audioFilePath = undefined
+      await this.audioArchive.unlink(artifact.recordId)
+    }
+    this.audioArchive.settle(runId)
   }
 
   async discard(artifact: { recordId: string; audioFilePath?: string }) {
@@ -236,6 +247,7 @@ export class HistoryWriter {
         }
 
         this.pending = historyArtifact
+        if (this.audioArchive.isRevoked(runId)) historyArtifact.audioFilePath = undefined
         await addHistory({
           id: recordId,
           timestamp: Date.now(),
@@ -264,6 +276,7 @@ export class HistoryWriter {
           ...params.metadata(),
           ...providerMeta,
         })
+        await this.commitAudio(runId, historyArtifact)
         if (this.isRunCanceled(runId)) {
           await this.discard(historyArtifact)
           return { aborted: true }

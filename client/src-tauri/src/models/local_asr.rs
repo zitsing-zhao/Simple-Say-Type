@@ -206,11 +206,12 @@ pub async fn preload_local_model(
     // gpu_device：用户指定的显卡（`GgufDevice::id`）。缺省 / 空 = 交给库自动挑。
     gpu_device: Option<String>,
 ) -> Result<String, String> {
+    let ticket = gguf_asr::supersede_preloads();
     tokio::task::spawn_blocking(move || {
         let start = Instant::now();
         let accel = accelerator.as_deref().unwrap_or("auto");
         let gpu = gpu_device.as_deref().unwrap_or("");
-        gguf_asr::preload(&model_id, accel, gpu)?;
+        gguf_asr::preload_if_current(ticket, &model_id, accel, gpu)?;
         Ok(format!("Model loaded ({}ms)", start.elapsed().as_millis()))
     })
     .await
@@ -221,6 +222,7 @@ pub async fn preload_local_model(
 /// 否则常驻的权重（几百 MB ~ 数 GB）会一直占用到应用退出。
 #[tauri::command]
 pub async fn unload_local_model() -> Result<(), String> {
+    gguf_asr::supersede_preloads();
     tokio::task::spawn_blocking(gguf_asr::unload)
         .await
         .map_err(|e| format!("Release task failed: {}", e))

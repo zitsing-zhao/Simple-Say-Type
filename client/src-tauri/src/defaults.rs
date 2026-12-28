@@ -62,10 +62,9 @@ pub const WEBDAV_INCLUDE_HISTORY: bool = false;
 pub const WEBDAV_INCLUDE_AUDIO: bool = false;
 pub const WEBDAV_KEEP_COUNT: u64 = 5;
 
-/// Default local ASR idle unload timeout (minutes) when the preference is unset.
-/// Explicit `0` (never unload) and saved user preferences always take precedence.
-/// Kept as a single constant (reconciled with `defaults.ts`) so it is easy to gate.
-pub const LOCAL_ASR_UNLOAD_IDLE_MINUTES: u64 = 10;
+/// Default local ASR idle unload timeout (minutes) when the preference is unset. 0 = never, as in V3.
+/// A saved preference always wins. Moving to 10 waits for cold-disk reload measurements.
+pub const LOCAL_ASR_UNLOAD_IDLE_MINUTES: u64 = 0;
 
 #[cfg(test)]
 mod tests {

@@ -8,11 +8,11 @@ Scoring primitives (`tokens`, `dist`, `rate`, `boot`, `repair`) are loaded direc
 All numbers in Section 1 are **actual offline scores** computed on existing local SenseVoice Small Q8_0 outputs (`abl-base.jsonl`, `abl-noitn.jsonl`, and `offline-sv.jsonl`).
 - `abl-base` (`ITN-on`) and `abl-noitn` (`ITN-off`) decode the exact same whole-clip audio (+300 ms silence pad, 4 threads, auto language), making them an exact controlled pair.
 - `offline-sv` runs the app's production `local_stream::Progress::finish` path (Silero VAD trim + 300 ms pad + `ITN-on`); no `ITN-off` run exists for `offline-sv`, so `offline-sv` is shown as a baseline reference (explaining the `11.1%` vs `9.6%` `read-en` difference in `benchmarks/asr/RESULTS.md`).
-- `Guarded repair (offline candidate)` is a transcript-level reference guard evaluated offline on the same JSONL outputs (not wired into app runtime).
+- `Guarded repair (post-hoc, same clips)` is a transcript-level reference guard evaluated offline on the same JSONL outputs (not wired into app runtime).
 
 ### Per-set token error % (lower is better; 95% bootstrap CI in `summary.json`)
 
-| Set | Clips | Ref tokens | App VAD + ITN-on (`offline-sv`) | ITN-on (`abl-base`) | ITN-off (`abl-noitn`) | Two-pass repair (`close=0.0`) | Two-pass repair (`close=0.5`) | Guarded repair (offline candidate) |
+| Set | Clips | Ref tokens | App VAD + ITN-on (`offline-sv`) | ITN-on (`abl-base`) | ITN-off (`abl-noitn`) | Two-pass repair (`close=0.0`) | Two-pass repair (`close=0.5`) | Guarded repair (post-hoc, same clips) |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
 | `read-en` | 30 | 602 | 11.1 | 9.6 | 10.1 | 9.8 | 9.8 | 9.8 |
 | `read-zh` | 30 | 906 | 5.3 | 5.4 | 5.4 | 5.4 | 5.4 | 5.4 |
@@ -28,7 +28,7 @@ Clips containing at least one Latin letter in `ITN-on`: **93/136** (68.4%).
 
 ### Mixed Chinese-English error and embedded Latin-word recall (`talk-mixed` + `tech-mixed`)
 
-| Subset | Clips | Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |
+| Subset | Clips | Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |
 |---|--:|---|--:|--:|--:|--:|--:|
 | `talk-mixed` | 30 | Mixed token error % | 11.4 | 9.3 | 9.3 | 9.3 | 9.3 |
 | `talk-mixed` | 30 | Embedded Latin words found (of 64) | 40 (62.5%) | 53 (82.8%) | 50 (78.1%) | 50 (78.1%) | 50 (78.1%) |
@@ -49,7 +49,7 @@ Key mixed-language findings:
 
 `score.py` evaluates technical terms with squashed case-insensitive matching (`re.sub(r'[^a-z0-9]', '', t.lower())`), which counts `'Web socket'` for `'WebSocket'` and `'A p i'` for `'API'`. Below we report all three strictness tiers:
 
-| Matching tier | Scope | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |
+| Matching tier | Scope | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |
 |---|---|--:|--:|--:|--:|--:|
 | Squashed case-insensitive (`score.py`) | All | 19/36 | 25/36 | 25/36 | 24/36 | 27/36 |
 | Squashed case-insensitive (`score.py`) | `tech-en` | 13/21 | 15/21 | 15/21 | 15/21 | 16/21 |
@@ -68,7 +68,7 @@ Key mixed-language findings:
 
 ### English-only regressions (`read-en` 30 + `talk-en` 15 + `tech-en` 8 = 53 clips)
 
-| Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |
+| Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |
 |---|--:|--:|--:|--:|--:|
 | Combined English token error % (848 ref tokens) | 12.03 | 12.26 | 11.79 | 11.79 | 11.67 |
 | English clips better / worse / same vs `ITN-on` | 0 / 0 / 53 | 6 / 7 / 40 | 6 / 4 / 43 | 6 / 4 / 43 | 5 / 2 / 46 |
@@ -88,7 +88,7 @@ Every English-only token-error regression under `repair(close=0.0)` (4 clips of 
 
 ### Actual surface formatting counts across the 136 scored clips
 
-| Surface check | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |
+| Surface check | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |
 |---|--:|--:|--:|--:|--:|
 | Clips with any punctuation | 136/136 | 1/136 | 136/136 | 136/136 | 136/136 |
 | Clips with terminal sentence punctuation | 136/136 | 0/136 | 136/136 | 136/136 | 136/136 |
@@ -124,6 +124,7 @@ Every English-only token-error regression under `repair(close=0.0)` (4 clips of 
 |---|---|---|
 | Mixed ZH-EN error drops `11.4% -> 9.3%` (`talk-mixed`) and `9.3% -> 7.5%` (`tech-mixed`) with two-pass repair | **Measured actual score** | Verified on `sst-asr-bench` (`30 + 8` clips). Rule was chosen and scored on the same 136 clips; needs a held-out mixed dictation check at integration. |
 | Tech term squashed hits rise `19/36 -> 25/36` (`27/36` with acronym guard) | **Measured actual score** | Verified on 16 synthetic SAPI clips; human-voice technical dictation remains untested. |
+| Guarded candidate: `8.33%` token error on all 136 clips, `27/36` squashed and `15/36` exact-case term hits | **Post-hoc tuned, not held out** | The guard rules were tuned after seeing these clips and scored on the same clips. Treat the numbers as optimistic until checked on unseen dictation. |
 | Acronym guard prevents `JSON -> Jo and / J s n` and `IT -> I t` splits without losing `AP -> API` | **Measured offline transcript simulation** | Verified on `sst-asr-bench` JSONL outputs and `regression_cases.json`; not yet implemented in Rust/TS runtime. |
 | Live key-to-final latency impact of conditional second pass (~0.4 s for 5-10 s audio, triggered on 93/136 clips with `[A-Za-z]`) | **Untested hypothesis** | Not measured in `live*-sv.jsonl`; must be benchmarked on idle PC after Wave 1 runtime integration, including cancellation (`Esc`) during Pass 2. |
 | Two-pass repair on VAD-trimmed chunks (`Progress::finish`) vs whole-clip `ablate` | **Untested hypothesis** | `abl-noitn.jsonl` ran without Silero VAD trimming; verify at integration that Pass 1 and Pass 2 run on identical VAD-trimmed chunk slices so chunk boundaries align. |

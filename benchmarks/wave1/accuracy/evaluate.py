@@ -636,7 +636,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         ("itn_off", "ITN-off (`abl-noitn`)"),
         ("repair_0", "Two-pass repair (`close=0.0`)"),
         ("repair_05", "Two-pass repair (`close=0.5`)"),
-        ("guarded_candidate", "Guarded repair (offline candidate)"),
+        ("guarded_candidate", "Guarded repair (post-hoc, same clips)"),
     ]
 
     lines += [
@@ -645,7 +645,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         "All numbers in Section 1 are **actual offline scores** computed on existing local SenseVoice Small Q8_0 outputs (`abl-base.jsonl`, `abl-noitn.jsonl`, and `offline-sv.jsonl`).",
         "- `abl-base` (`ITN-on`) and `abl-noitn` (`ITN-off`) decode the exact same whole-clip audio (+300 ms silence pad, 4 threads, auto language), making them an exact controlled pair.",
         "- `offline-sv` runs the app's production `local_stream::Progress::finish` path (Silero VAD trim + 300 ms pad + `ITN-on`); no `ITN-off` run exists for `offline-sv`, so `offline-sv` is shown as a baseline reference (explaining the `11.1%` vs `9.6%` `read-en` difference in `benchmarks/asr/RESULTS.md`).",
-        "- `Guarded repair (offline candidate)` is a transcript-level reference guard evaluated offline on the same JSONL outputs (not wired into app runtime).",
+        "- `Guarded repair (post-hoc, same clips)` is a transcript-level reference guard evaluated offline on the same JSONL outputs (not wired into app runtime).",
         "",
         "### Per-set token error % (lower is better; 95% bootstrap CI in `summary.json`)",
         "",
@@ -672,7 +672,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         "",
         "### Mixed Chinese-English error and embedded Latin-word recall (`talk-mixed` + `tech-mixed`)",
         "",
-        "| Subset | Clips | Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |",
+        "| Subset | Clips | Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |",
         "|---|--:|---|--:|--:|--:|--:|--:|",
     ]
     for subset in ("talk-mixed", "tech-mixed", "all-mixed"):
@@ -710,7 +710,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         "",
         "`score.py` evaluates technical terms with squashed case-insensitive matching (`re.sub(r'[^a-z0-9]', '', t.lower())`), which counts `'Web socket'` for `'WebSocket'` and `'A p i'` for `'API'`. Below we report all three strictness tiers:",
         "",
-        "| Matching tier | Scope | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |",
+        "| Matching tier | Scope | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |",
         "|---|---|--:|--:|--:|--:|--:|",
     ]
     for tier_key, tier_label in (
@@ -734,7 +734,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         "",
         "### English-only regressions (`read-en` 30 + `talk-en` 15 + `tech-en` 8 = 53 clips)",
         "",
-        "| Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |",
+        "| Metric | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |",
         "|---|--:|--:|--:|--:|--:|",
         f"| Combined English token error % ({en['ref_tokens']} ref tokens) | "
         + " | ".join(f"{en['variants'][vk]['error_pct']:.2f}" for vk in ("itn_on", "itn_off", "repair_0", "repair_05", "guarded_candidate"))
@@ -759,7 +759,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         "",
         "### Actual surface formatting counts across the 136 scored clips",
         "",
-        "| Surface check | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate |",
+        "| Surface check | ITN-on | ITN-off | Two-pass (`0.0`) | Two-pass (`0.5`) | Guarded candidate (post-hoc) |",
         "|---|--:|--:|--:|--:|--:|",
     ]
     for key, label, denom in (
@@ -780,7 +780,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         "- **Numbers & ratios**:",
         "  - *Measured*: `Two-pass repair` never replaces digit tokens (`latin()` is false on digits), which protects `ITN-on`'s `20th`, `12`, `200`, `35mm`, `15米`, `403路`, `400只`, `10分钟` from `ITN-off`'s `twent0th` (`read-en/10335587906469246566`) and Chinese number words.",
         "  - *Measured limitation*: because digits are untouched, `Two-pass repair` inherits `ITN-on`'s own number formatting glitches: malformed comma grouping `1,50` for `150` (`read-en/1038214857203833067`), digit-word glue `be3 to2.` for `be 3:2` (`read-en/10344335557154974057`), and Latin-digit glue `scool tube403路` (`read-zh/10112798408996336578`).",
-        "  - *Client fallback interaction (verified via code & fixtures)*: if `ITN-off` Chinese text ever reached `client/src/services/textPostProcess.ts` (`convertChineseNumbers`), structured integers/times (`十五米` -> `15米`, `十分钟` -> `10分钟`) convert, **but digit-by-digit numbers without place-value units (`四零三路`, phone/room codes) intentionally remain Chinese characters**.",
+        "  - *Client fallback interaction (verified via code & fixtures)*: if `ITN-off` Chinese text ever reached `client/src/services/textPostProcess.ts` (`convertChineseNumbers`), some structured amounts (`一百元` -> `100元`) convert, while `五元` and `十分钟` stay as spoken, **and digit-by-digit numbers without place-value units (`四零三路`, phone/room codes) intentionally remain Chinese characters**.",
         "- **Dates**:",
         "  - *Measured*: Chinese year-month dates (`2011年8月`, `2017年3月`, `2007年`) format cleanly in `ITN-on` and `Two-pass repair`, except one hybrid digit glitch `自1九66年以来` in untrimmed `abl-base` (`read-zh/10563386955236607431`; VAD-trimmed `offline-sv` output `自1966年以来`). `ITN-off` outputs `二零一一年八月` / `一九六六年`, which client `convertChineseNumbers` **cannot** convert to `2011年8月` / `1966年`. In English (`read-en/10550734868852131138`), `ITN-on` reorders `15 August 1940` to US style `August 15, 1940,` while `ITN-off` fuses day and year into `august 151940`.",
         "  - *Corpus gap (untested)*: numeric slash/ISO dates (`2026-12-28`, `12/28/2026`) and spoken version strings (`0.4.0-alpha.1`) do not appear in `sst-asr-bench`.",
@@ -802,6 +802,7 @@ def render_markdown(work_eval: dict[str, Any] | None, fixture_eval: dict[str, An
         "|---|---|---|",
         "| Mixed ZH-EN error drops `11.4% -> 9.3%` (`talk-mixed`) and `9.3% -> 7.5%` (`tech-mixed`) with two-pass repair | **Measured actual score** | Verified on `sst-asr-bench` (`30 + 8` clips). Rule was chosen and scored on the same 136 clips; needs a held-out mixed dictation check at integration. |",
         "| Tech term squashed hits rise `19/36 -> 25/36` (`27/36` with acronym guard) | **Measured actual score** | Verified on 16 synthetic SAPI clips; human-voice technical dictation remains untested. |",
+        "| Guarded candidate: `8.33%` token error on all 136 clips, `27/36` squashed and `15/36` exact-case term hits | **Post-hoc tuned, not held out** | The guard rules were tuned after seeing these clips and scored on the same clips. Treat the numbers as optimistic until checked on unseen dictation. |",
         "| Acronym guard prevents `JSON -> Jo and / J s n` and `IT -> I t` splits without losing `AP -> API` | **Measured offline transcript simulation** | Verified on `sst-asr-bench` JSONL outputs and `regression_cases.json`; not yet implemented in Rust/TS runtime. |",
         "| Live key-to-final latency impact of conditional second pass (~0.4 s for 5-10 s audio, triggered on 93/136 clips with `[A-Za-z]`) | **Untested hypothesis** | Not measured in `live*-sv.jsonl`; must be benchmarked on idle PC after Wave 1 runtime integration, including cancellation (`Esc`) during Pass 2. |",
         "| Two-pass repair on VAD-trimmed chunks (`Progress::finish`) vs whole-clip `ablate` | **Untested hypothesis** | `abl-noitn.jsonl` ran without Silero VAD trimming; verify at integration that Pass 1 and Pass 2 run on identical VAD-trimmed chunk slices so chunk boundaries align. |",

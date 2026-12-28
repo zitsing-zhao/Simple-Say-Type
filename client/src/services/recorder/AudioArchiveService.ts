@@ -27,6 +27,12 @@ interface AudioArchive {
   promise: Promise<string | null>
   /** 用户显式取消后置位；写盘可能还没结束，所以要等 promise 出来才知道删哪个文件。 */
   discarded: boolean
+  /** A history switch was turned off before this run's record was saved: no file, no link. */
+  revoked: boolean
+  /** The WAV is being (or has been) deleted; never delete it twice. */
+  dropped: boolean
+  /** Set when the path is added to the record after a slow save. */
+  lateAttach?: Promise<void>
 }
 
 /**
@@ -38,6 +44,8 @@ interface AudioArchive {
  */
 export class AudioArchiveService {
   private archives = new Map<number, AudioArchive>()
+  /** Runs whose record is not saved yet, including those already handed to the history writer. */
+  private unsaved = new Map<number, AudioArchive>()
 
   /**
    * @param onLateAttached 落盘超时、之后又成功补进历史时调用（用来把失败卡上的
@@ -91,7 +99,13 @@ export class AudioArchiveService {
           return null
         }
       })()
-    this.archives.set(runId, { runId, recordId, promise, discarded: false })
+    const archive = { runId, recordId, promise, discarded: false, revoked: false, dropped: false }
+    this.archives.set(runId, archive)
+    this.unsaved.set(runId, archive)
+    if (this.unsaved.size > 8) {
+      const oldest = this.unsaved.keys().next()
+      if (!oldest.done) this.unsaved.delete(oldest.value)
+    }
     // 正常情况下每条存档都会被某个终态取走；关掉历史等分支不会取，这里兜一下上限。
     if (this.archives.size > 8) {
       const oldest = this.archives.keys().next()
@@ -132,6 +146,7 @@ export class AudioArchiveService {
       }, AUDIO_ARCHIVE_WAIT_MS)),
     ])
     if (archive.discarded) return null
+    if (archive.revoked) return { recordId: archive.recordId }
     if (timedOutWaiting) {
       // 落盘 IPC 卡住时绝不能把整条结果处理一起挂死（那正是「悬浮条无限转圈、什么都不说」
       // 的成因之一）。记录先写出去，音频路径等落盘真的完成再补上。
@@ -140,10 +155,14 @@ export class AudioArchiveService {
         recordId: archive.recordId,
         waitedMs: AUDIO_ARCHIVE_WAIT_MS,
       })
-      void archive.promise.then(async (latePath) => {
-        if (!latePath || archive.discarded) return
+      archive.lateAttach = archive.promise.then(async (latePath) => {
+        if (!latePath || archive.discarded || archive.revoked) return
         try {
           await updateHistoryRecord(archive.recordId, { audioFilePath: latePath })
+          if (archive.revoked) {
+            await this.unlink(archive.recordId)
+            return
+          }
           void bridge.emit('history-updated')
           addRuntimeEvent('info', 'recorder', 'Attached late audio archive to its history record', {
             recordId: archive.recordId,
@@ -168,9 +187,46 @@ export class AudioArchiveService {
   /** 用户主动取消：把这份存档标为废弃，写盘完成后删掉文件。 */
   discard(runId: number) {
     const archive = this.archives.get(runId)
+    this.unsaved.delete(runId)
     if (!archive || archive.discarded) return
     archive.discarded = true
     this.archives.delete(runId)
+    this.drop(archive)
+  }
+
+  /** A history switch was turned off: delete the audio of every run not yet saved. Saved records stay. */
+  revoke() {
+    for (const archive of this.unsaved.values()) {
+      archive.revoked = true
+      this.drop(archive)
+    }
+  }
+
+  isRevoked(runId: number): boolean {
+    return this.unsaved.get(runId)?.revoked === true
+  }
+
+  /** The run's record is saved. From now on it is past data, which the switches leave alone. */
+  settle(runId: number) {
+    const archive = this.unsaved.get(runId)
+    if (!archive) return
+    if (!archive.lateAttach) {
+      this.unsaved.delete(runId)
+      return
+    }
+    void archive.lateAttach.then(() => this.unsaved.delete(runId))
+  }
+
+  /** Remove the audio link from a record; the text stays. */
+  async unlink(recordId: string): Promise<void> {
+    // null, not undefined: an undefined key is lost in serialization and the old path would stay.
+    await updateHistoryRecord(recordId, { audioFilePath: null } as unknown as { audioFilePath: string })
+    void bridge.emit('history-updated')
+  }
+
+  private drop(archive: AudioArchive) {
+    if (archive.dropped) return
+    archive.dropped = true
     void archive.promise.then((savedPath) => {
       if (!savedPath) return
       void bridge.deleteAudioFile(savedPath).catch(() => { /* 孤儿文件删除失败不影响状态复位 */ })

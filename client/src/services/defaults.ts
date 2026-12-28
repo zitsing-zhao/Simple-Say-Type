@@ -145,9 +145,9 @@ export const DEFAULTS: Record<string, unknown> = {
   // 在某次驱动更新后静默指向另一张卡。设置界面只在检测到两张以上 GPU 时出现。
   'localAsr.gpuDevice': '',
   // 本地模型空闲多少分钟后卸载（实测释放 350 MB ~ 2.6 GB 内存）。0 = 从不卸载。
-  // 未设置时默认空闲 10 分钟后释放；显式设 0 或已有偏好原样保留。
+  // 未设置时默认 0（常驻，同 V3）；已有偏好原样保留。改成 10 之前要先测冷盘重载。
   // ⚠️ 与 Rust 侧 src-tauri/src/defaults.rs 的 LOCAL_ASR_UNLOAD_IDLE_MINUTES 同步（单行字面量，便于统一开关/对账）。
-  'localAsr.unloadIdleMinutes': 10,
+  'localAsr.unloadIdleMinutes': 0,
 
   // ── 服务器 ──
   // 可选: 'auto' | 'zh' | 'en'。随每次识别发给服务端，由 asr.py 的 _resolve_language

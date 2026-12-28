@@ -6,7 +6,7 @@ import { History, HardDriveDownload } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { getSetting, setSetting } from '@/services/store'
-import { setHistorySettingsCache } from '@/services/recorder'
+import { changeHistorySwitch } from '@/services/recorder'
 import type { TranslationKey } from '@/i18n'
 import { useT } from '@/i18n/useT'
 import BackupSection from './BackupSection'
@@ -68,27 +68,29 @@ export default function DataBackupPage() {
   const toggleHistory = async () => {
     const next = !historyEnabled
     setHistoryEnabled(next)
-    setHistorySettingsCache({ historyEnabled: next })
-    await setSetting('historyEnabled', next)
+    try {
+      await changeHistorySwitch('historyEnabled', next, () => setSetting('historyEnabled', next))
+    } catch {
+      if (next) setHistoryEnabled(false)
+    }
   }
 
   // 「不保留」和保留天数原来是一个开关加一排分段按钮，合成一个下拉：
   // 选「不保留」只关开关、不动天数，重新打开时回到用户上次选的时长。
   const handleAudioChange = async (choice: AudioRetentionChoice) => {
-    if (choice === 'off') {
-      setAudioRetentionEnabled(false)
-      setHistorySettingsCache({ audioRetentionEnabled: false })
-      await setSetting('audioRetentionEnabled', false)
-      return
-    }
+    const next = choice !== 'off'
     const days = Number(choice)
-    setAudioRetentionEnabled(true)
-    setAudioRetentionDays(days)
-    setHistorySettingsCache({ audioRetentionEnabled: true })
-    await Promise.all([
-      setSetting('audioRetentionEnabled', true),
-      setSetting('audioRetentionDays', days),
-    ])
+    setAudioRetentionEnabled(next)
+    if (next) setAudioRetentionDays(days)
+    try {
+      await changeHistorySwitch('audioRetentionEnabled', next, async () => {
+        // 天数先存：它失败时开关不会被存成开
+        if (next) await setSetting('audioRetentionDays', days)
+        await setSetting('audioRetentionEnabled', next)
+      })
+    } catch {
+      if (next) setAudioRetentionEnabled(false)
+    }
   }
 
   const handleLogChange = async (value: string) => {

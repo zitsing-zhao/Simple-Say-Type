@@ -930,7 +930,7 @@ export function LocalModeAdvancedSection() {
   const [accelerator, setAccelerator] = useState('auto')
   /** GgufDevice.id，'' = 自动。只在多显卡机器上有界面，见下面 showGpuPicker。 */
   const [gpuDevice, setGpuDevice] = useState('')
-  const defaultUnloadIdleMinutes = getDefault<number>('localAsr.unloadIdleMinutes', 10)
+  const defaultUnloadIdleMinutes = getDefault<number>('localAsr.unloadIdleMinutes', 0)
   const [unloadIdleMinutes, setUnloadIdleMinutes] = useState(defaultUnloadIdleMinutes)
   const [devices, setDevices] = useState<GgufDevice[]>([])
   const [currentBackend, setCurrentBackend] = useState<string | null>(null)

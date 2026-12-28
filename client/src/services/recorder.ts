@@ -64,9 +64,13 @@ export function setStreamingDisplayCache(next: boolean) {
   orchestrator.setStreamingDisplayCache(next)
 }
 
-/** 轻量：仅同步历史记录与录音保留开关到录音器缓存，无 IPC，切换后立即生效 */
-export function setHistorySettingsCache(patch: { historyEnabled?: boolean; audioRetentionEnabled?: boolean }) {
-  orchestrator.setHistorySettingsCache(patch)
+/** 历史记录 / 录音保留开关：关立即生效，开要等保存成功 */
+export function changeHistorySwitch(
+  key: 'historyEnabled' | 'audioRetentionEnabled',
+  enabled: boolean,
+  persist: () => Promise<unknown>,
+) {
+  return orchestrator.changeHistorySwitch(key, enabled, persist)
 }
 
 /** 仅刷新 overlay 显示设置（主题/长度/时长）— 轻量，避免触发全量录音缓存刷新 */

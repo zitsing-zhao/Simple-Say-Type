@@ -451,6 +451,11 @@ fn resolve_backend(pref: &str) -> Backend {
 /// `gpu_device` 是 `GgufDevice::id`（空 = 自动挑）。
 /// 换加速器或换显卡都要重建：设备是 Model::load_with 时绑定的，之后改不了。
 fn ensure_loaded(model_id: &str, accelerator: &str, gpu_device: &str) -> Result<(), String> {
+    ensure_loaded_while(model_id, accelerator, gpu_device, &|| true)
+}
+
+/// `wanted` is asked once the cache lock is held, before anything is unloaded.
+fn ensure_loaded_while(model_id: &str, accelerator: &str, gpu_device: &str, wanted: &dyn Fn() -> bool) -> Result<(), String> {
     // 后端注册的**唯一生产入口之一**（另一个是 describe_devices）。启动路径上不再注册，
     // 所以这里必须自己保证前置条件：dynamic-backends 构建下不先注册就 Model::load_with
     // 会直接报 TRANSCRIBE_ERR_BACKEND，而下面 resolve_backend 里的 backend_available()
@@ -462,6 +467,10 @@ fn ensure_loaded(model_id: &str, accelerator: &str, gpu_device: &str) -> Result<
     init_backends();
 
     let mut cache = CACHE.lock().map_err(|e| format!("Failed to acquire model cache lock: {}", e))?;
+
+    if !wanted() {
+        return Ok(());
+    }
 
     if let Some(ref c) = *cache {
         if c.model_id == model_id && c.accelerator == accelerator && c.gpu_device == gpu_device {
@@ -1195,6 +1204,25 @@ fn with_gpu_fallback<T>(
         }
         other => other,
     }
+}
+
+// Speculative preloads run in any order, so only the newest may replace the cached model.
+static PRELOAD_TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Takes a new preload ticket; every older one becomes stale.
+pub(crate) fn supersede_preloads() -> u64 {
+    PRELOAD_TICKET.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Like `preload`, but does nothing once a newer preload, stream or unload has taken a ticket.
+pub(crate) fn preload_if_current(ticket: u64, model_id: &str, accelerator: &str, gpu_device: &str) -> Result<(), String> {
+    let wanted = || PRELOAD_TICKET.load(std::sync::atomic::Ordering::SeqCst) == ticket;
+    if !wanted() {
+        return Ok(());
+    }
+    with_gpu_fallback(model_id, accelerator, gpu_device, |accel| {
+        ensure_loaded_while(model_id, accel, gpu_device, &wanted)
+    })
 }
 
 /// 预加载模型。
@@ -2672,6 +2700,14 @@ mod tests {
         assert!(!should_unload_for_idle(10, 0, t0, t0 + ten_min_ms - 1));
         // At/above threshold with no active session unloads
         assert!(should_unload_for_idle(10, 0, t0, t0 + ten_min_ms));
+    }
+
+    #[test]
+    fn superseded_preload_leaves_the_cache_alone() {
+        let stale = supersede_preloads();
+        supersede_preloads();
+        // A current preload of a missing model fails; a stale one never looks for it.
+        assert_eq!(preload_if_current(stale, "no-such-model", "cpu", ""), Ok(()));
     }
 
     #[test]

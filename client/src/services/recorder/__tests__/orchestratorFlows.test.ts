@@ -1833,6 +1833,92 @@ describe('Wave 1 runtime regressions: default-off history IPC & startup safeguar
     expect(store.history).toHaveLength(0)
   })
 
+  it('turning off only audio retention deletes that run\'s WAV and keeps its text and older records', async () => {
+    await startedOrchestrator()
+    store.history.push({ id: 'old', audioFilePath: 'C:/audio/old.wav' })
+    await recordAndRelease(2)
+
+    orch.setHistorySettingsCache({ audioRetentionEnabled: false })
+    provider.callbacks!.onFinal(finalResult('text stays'))
+    await flush(60)
+
+    expect(vi.mocked(bridge.deleteAudioFile).mock.calls).toHaveLength(1)
+    expect(vi.mocked(bridge.deleteAudioFile).mock.calls[0][0]).not.toContain('old')
+    expect(store.history).toHaveLength(2)
+    expect(store.history[0]).toMatchObject({ id: 'old', audioFilePath: 'C:/audio/old.wav' })
+    expect(store.history[1]).toMatchObject({ asrText: 'text stays' })
+    expect(store.history[1].audioFilePath).toBeUndefined()
+  })
+
+  it('deletes a WAV that finishes saving after retention was turned off', async () => {
+    let finishSave!: (path: string) => void
+    vi.mocked(saveRecordingAudio).mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve }))
+    await startedOrchestrator()
+    await recordAndRelease(2)
+    provider.callbacks!.onFinal(finalResult('saved slowly'))
+    await flush(20)
+
+    orch.setHistorySettingsCache({ audioRetentionEnabled: false })
+    finishSave('C:/audio/slow.wav')
+    await flush(60)
+
+    expect(bridge.deleteAudioFile).toHaveBeenCalledWith('C:/audio/slow.wav')
+    expect(store.history).toHaveLength(1)
+    expect(store.history[0].audioFilePath).toBeUndefined()
+  })
+
+  it('removes the link when retention goes off while the record is being written', async () => {
+    await startedOrchestrator()
+    vi.mocked(addHistory).mockImplementationOnce(async (record) => {
+      store.history.push(record as unknown as Record<string, unknown>)
+      orch.setHistorySettingsCache({ audioRetentionEnabled: false })
+    })
+    await recordAndRelease(2)
+    provider.callbacks!.onFinal(finalResult('mid write'))
+    await flush(60)
+
+    expect(bridge.deleteAudioFile).toHaveBeenCalledTimes(1)
+    expect(store.history[0]).toMatchObject({ asrText: 'mid write', audioFilePath: null })
+  })
+
+  it('keeps the audio of a run already saved when retention is turned off later', async () => {
+    await startedOrchestrator()
+    await recordAndRelease(2)
+    provider.callbacks!.onFinal(finalResult('past'))
+    await flush(60)
+
+    orch.setHistorySettingsCache({ audioRetentionEnabled: false })
+    await flush(20)
+
+    expect(bridge.deleteAudioFile).not.toHaveBeenCalled()
+    expect(store.history[0].audioFilePath).toBeTruthy()
+  })
+
+  it('does not enable history when saving the switch fails, or before it is saved', async () => {
+    h.state.settings = { historyEnabled: false, audioRetentionEnabled: false }
+    await startedOrchestrator()
+    await expect(orch.changeHistorySwitch('historyEnabled', true, () => Promise.reject(new Error('disk'))))
+      .rejects.toThrow('disk')
+    void orch.changeHistorySwitch('historyEnabled', true, () => new Promise(() => { }))
+    await recordAndRelease(2)
+    provider.callbacks!.onFinal(finalResult('no consent'))
+    await flush(60)
+
+    expect(store.history).toHaveLength(0)
+  })
+
+  it('stays off across a settings refresh when saving the off switch fails', async () => {
+    await startedOrchestrator()
+    await expect(orch.changeHistorySwitch('historyEnabled', false, () => Promise.reject(new Error('disk'))))
+      .rejects.toThrow('disk')
+    await orch.refreshRuntimeSettings() // the store still says on
+    await recordAndRelease(2)
+    provider.callbacks!.onFinal(finalResult('still off'))
+    await flush(60)
+
+    expect(store.history).toHaveLength(0)
+  })
+
   it('skips cloud ASR settings IPC in applyStreamingActive when in local mode', async () => {
     provider.mode = 'local'
     h.state.settings = { historyEnabled: false, audioRetentionEnabled: false, streamingDisplayEnabled: true }

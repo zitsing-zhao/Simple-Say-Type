@@ -214,6 +214,9 @@ export class RecorderOrchestrator {
   private profile?: StageProfile
   /** Bumped by every history switch, so a refresh already in flight cannot restore the old value. */
   private historySettingsRevision = 0
+  /** Switches the user turned off. A settings read cannot turn them back on; only the user can. */
+  private historyHeldOff = { historyEnabled: false, audioRetentionEnabled: false }
+  private historySwitchSequence = { historyEnabled: 0, audioRetentionEnabled: 0 }
 
   private textInsertionInFlight = false
   /**
@@ -807,8 +810,25 @@ export class RecorderOrchestrator {
   /** 仅更新历史记录与录音保留开关缓存，供数据设置页切换后立即生效，避免录音收尾重复查库 IPC。 */
   setHistorySettingsCache(patch: { historyEnabled?: boolean; audioRetentionEnabled?: boolean }) {
     this.historySettingsRevision += 1
-    if (patch.historyEnabled !== undefined) this.settings.historyEnabled = Boolean(patch.historyEnabled)
-    if (patch.audioRetentionEnabled !== undefined) this.settings.audioRetentionEnabled = Boolean(patch.audioRetentionEnabled)
+    for (const key of ['historyEnabled', 'audioRetentionEnabled'] as const) {
+      const value = patch[key]
+      if (value === undefined) continue
+      this.settings[key] = value
+      this.historyHeldOff[key] = !value
+      if (!value) this.audioArchive.revoke()
+    }
+  }
+
+  /** Off applies at once. On applies only after it is saved, and only if no later click replaced it. */
+  async changeHistorySwitch(
+    key: 'historyEnabled' | 'audioRetentionEnabled',
+    enabled: boolean,
+    persist: () => Promise<unknown>,
+  ): Promise<void> {
+    const sequence = ++this.historySwitchSequence[key]
+    if (!enabled) this.setHistorySettingsCache({ [key]: false })
+    await persist()
+    if (enabled && sequence === this.historySwitchSequence[key]) this.setHistorySettingsCache({ [key]: true })
   }
 
   /** 录音开始时实时判定是否激活流式字幕气泡（读最新的开关/供应商/WorkspaceId，避免缓存过期）。
@@ -947,7 +967,10 @@ export class RecorderOrchestrator {
       polishStyle: polishStyle === 'raw' || polishStyle === 'light' || polishStyle === 'smart' ? polishStyle : null,
       vocabulary: parseVocabulary(vocabulary),
       ...(historyRevision === this.historySettingsRevision
-        ? { historyEnabled: Boolean(historyEnabled), audioRetentionEnabled: Boolean(audioRetentionEnabled) }
+        ? {
+          historyEnabled: Boolean(historyEnabled) && !this.historyHeldOff.historyEnabled,
+          audioRetentionEnabled: Boolean(audioRetentionEnabled) && !this.historyHeldOff.audioRetentionEnabled,
+        }
         : {}),
       hotwords: hotwordsResult.value,
       language: languageResult.value,

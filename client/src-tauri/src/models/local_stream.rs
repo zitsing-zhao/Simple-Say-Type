@@ -146,6 +146,7 @@ trait Decoder {
 
 struct EngineDecoder {
     args: EngineArgs,
+    preload_ticket: u64,
     /// 整个流式会话期间保护模型不被空闲卸载，会话结束或取消时自动释放并刷新活动时间。
     _session_guard: gguf_asr::ActiveSessionGuard,
 }
@@ -154,6 +155,7 @@ impl EngineDecoder {
     fn new(args: EngineArgs) -> Self {
         Self {
             args,
+            preload_ticket: gguf_asr::supersede_preloads(),
             _session_guard: gguf_asr::enter_active_session(),
         }
     }
@@ -162,7 +164,7 @@ impl EngineDecoder {
 impl Decoder for EngineDecoder {
     fn preload(&mut self) {
         let a = &self.args;
-        if let Err(e) = gguf_asr::preload(&a.model_id, &a.accelerator, &a.gpu_device) {
+        if let Err(e) = gguf_asr::preload_if_current(self.preload_ticket, &a.model_id, &a.accelerator, &a.gpu_device) {
             log::warn!("[local/stream] early model preload failed: {}", e);
         }
     }
