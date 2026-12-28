@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertCircle, Check, Loader2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
@@ -28,6 +28,7 @@ import {
   type ProviderDraft,
 } from './aiProviderModel'
 import { ApiKeyRow } from './ApiKeyRow'
+import { BackupSection } from './BackupSection'
 import { CardGroup, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
 
 type TestState =
@@ -41,7 +42,16 @@ function normalizeStyle(value: unknown): PolishStyle {
   return DEFAULT_POLISH_STYLE
 }
 
-export function PolishTab({ polishFallback }: { polishFallback?: ReactNode }) {
+/** A provider that turned down a request: a rejected key, or an account without credit. */
+export interface AiAccessWarning {
+  provider: string
+  reason: 'key' | 'credit'
+}
+
+export function PolishTab({ warning, onClearWarning }: {
+  warning: AiAccessWarning | null
+  onClearWarning: () => void
+}) {
   const t = useT()
   const [style, setStyle] = useState<PolishStyle>(DEFAULT_POLISH_STYLE)
   const [styleLoaded, setStyleLoaded] = useState(false)
@@ -128,6 +138,7 @@ export function PolishTab({ polishFallback }: { polishFallback?: ReactNode }) {
         setKeyInput('')
         setKeySaved(true)
         setReplacingKey(false)
+        onClearWarning()
         await flushDraft(draft)
       }
     } catch {
@@ -196,6 +207,17 @@ export function PolishTab({ polishFallback }: { polishFallback?: ReactNode }) {
   return (
     <>
       <PageHeading>{t('simple.tab.polish')}</PageHeading>
+      {warning && (
+        <div className="simple-warning" role="alert">
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          <p>
+            {t(warning.reason === 'credit' ? 'simple.polish.warnCredit' : 'simple.polish.warnKey', {
+              provider: AI_PROVIDER_LIST.find((p) => p.id === warning.provider)?.label ?? warning.provider,
+            })}
+          </p>
+          <Button variant="ghost" size="xs" onClick={onClearWarning}>{t('simple.polish.warnDismiss')}</Button>
+        </div>
+      )}
       <section aria-labelledby="polish-style-heading">
         <SectionLabel><span id="polish-style-heading">Output style</span></SectionLabel>
         <div className="simple-choices" role="radiogroup" aria-labelledby="polish-style-heading" aria-describedby="polish-style-note">
@@ -328,7 +350,9 @@ export function PolishTab({ polishFallback }: { polishFallback?: ReactNode }) {
           </div>
         </CardGroup>
       </section>
-      {polishFallback}
+      <BackupSection provider={draft.provider} model={draft.model}
+        onKeySaved={() => { onClearWarning(); void checkSavedKey(draft.provider) }}
+        onKeyRemoved={() => { void checkSavedKey(draft.provider) }} />
     </>
   )
 }

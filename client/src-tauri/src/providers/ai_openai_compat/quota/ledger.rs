@@ -21,6 +21,15 @@ pub(super) fn reserve(path: &Path, cap: u32, bytes: usize, output: usize) -> boo
         && file.sync_all().is_ok()
 }
 
+/// Cents reserved so far. None = the record exists but cannot be read.
+pub(super) fn reserved(path: &Path) -> Option<u64> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Some(meta.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -28,6 +37,7 @@ mod tests {
     fn reservations_survive_reopen_and_never_overshoot() {
         let path = std::env::temp_dir().join(format!("quota-test-{}", std::process::id()));
         assert!(!path.exists());
+        assert_eq!(reserved(&path), Some(0));
         assert!(!reserve(&path, 0, 100, 1024));
         assert!(!reserve(&path, 10001, 100, 1024));
         assert!(!reserve(&path, 10, 65537, 1024));
@@ -36,7 +46,7 @@ mod tests {
         assert!(!reserve(&path, 2, 100, 1024));
         assert!(reserve(&path, 3, 100, 1024));
         assert!(!reserve(&path, 3, 100, 1024));
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 3);
+        assert_eq!(reserved(&path), Some(3));
         assert!(!reserve(&path.join("missing"), 3, 100, 1024));
         std::fs::remove_file(path).unwrap();
     }

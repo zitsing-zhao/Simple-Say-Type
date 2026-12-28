@@ -12,7 +12,8 @@ import { applyTheme } from '@/themes'
 import { DictationTab } from './DictationTab'
 import { DictionaryTab } from './DictionaryTab'
 import { GeneralTab, SOURCE_URL, UPSTREAM_URL } from './GeneralTab'
-import { PolishTab } from './PolishTab'
+import { QUOTA_WARNING } from '@/services/transcription/quotaFallback'
+import { PolishTab, type AiAccessWarning } from './PolishTab'
 import { useSpeechModel } from './useSpeechModel'
 import './simple.css'
 
@@ -40,6 +41,7 @@ export default function SimpleApp() {
   const [mic, setMic] = useState('')
   const [mics, setMics] = useState<MediaDeviceInfo[]>([])
   const [autoStart, setAutoStart] = useState(false)
+  const [aiWarning, setAiWarning] = useState<AiAccessWarning | null>(null)
 
   const { state: modelState, download: downloadModel } = useSpeechModel()
   const tabButtonRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
@@ -58,6 +60,8 @@ export default function SimpleApp() {
     }
     syncTheme()
     dark.addEventListener('change', syncTheme)
+    const onAiWarning = (event: Event) => setAiWarning((event as CustomEvent<AiAccessWarning>).detail)
+    window.addEventListener(QUOTA_WARNING, onAiWarning)
     void initAiEnabled()
     void initRecorder()
     void Promise.all([
@@ -73,6 +77,7 @@ export default function SimpleApp() {
     listMicrophones().then(setMics).catch(() => { })
     return () => {
       dark.removeEventListener('change', syncTheme)
+      window.removeEventListener(QUOTA_WARNING, onAiWarning)
       cleanup()
     }
   }, [])
@@ -173,6 +178,9 @@ export default function SimpleApp() {
                 {id === 'dictation' && modelNeedsAttention && (
                   <span className="simple-tab-attention" aria-label="Speech model needs attention" />
                 )}
+                {id === 'polish' && aiWarning && (
+                  <span className="simple-tab-attention" aria-label="AI provider needs attention" />
+                )}
               </button>
             )
           })}
@@ -198,7 +206,7 @@ export default function SimpleApp() {
             onChangeMic={(value) => { void changeMic(value) }}
           />
         )}
-        {activeTab === 'polish' && <PolishTab />}
+        {activeTab === 'polish' && <PolishTab warning={aiWarning} onClearWarning={() => setAiWarning(null)} />}
         {activeTab === 'dictionary' && <DictionaryTab />}
         {activeTab === 'general' && (
           <GeneralTab

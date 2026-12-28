@@ -145,7 +145,7 @@
   border-block-end-color: var(--signal);
   font-weight: 700;
 }
-.simple-tab:focus-visible { outline-offset: -3px; }
+.simple-shell .simple-tab:focus-visible { outline-offset: 3px; border-radius: 1px; }
 
 .simple-tab-attention,
 .simple-speech-status > span {
@@ -222,6 +222,31 @@
 .simple-row-control > [role="switch"],
 .simple-theme-indicator { display: flex; width: max-content; margin-inline-start: auto; }
 .simple-row-control > [role="switch"] { padding: 5px 0; }
+
+.simple-row-compact { grid-template-columns: minmax(0, 1fr) auto; }
+.simple-row-compact > .simple-row-control { justify-self: end; }
+
+.simple-terms {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0 11px 15px;
+  list-style: square;
+  font-size: 12px;
+}
+.simple-terms li::marker { color: var(--signal); }
+
+.simple-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-block-end: 14px;
+  padding: 8px 6px 8px 10px;
+  border: 1px solid hsl(var(--divider));
+  border-inline-start: 3px solid var(--signal);
+  background: hsl(var(--panel));
+  font-size: 12px;
+}
+.simple-warning p { flex: 1; min-width: 0; }
 
 .simple-select {
   position: relative;

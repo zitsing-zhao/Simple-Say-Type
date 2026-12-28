@@ -1,7 +1,4 @@
 import type { ReactNode } from 'react'
-import { ChevronDown } from 'lucide-react'
-import type { SelectOption } from '@/components/ui/select'
-import { useT } from '@/i18n/useT'
 import { cn } from '@/lib/utils'
 
 export function PageHeading({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
@@ -43,23 +40,4 @@ export function SettingRow({ id, title, note, children, className }: {
   )
 }
 
-export function SettingSelect({ value, options, onChange, labelledBy, describedBy }: {
-  value: string
-  options: readonly SelectOption[]
-  onChange: (value: string) => void
-  labelledBy: string
-  describedBy?: string
-}) {
-  const t = useT()
-  const selected = options.find((option) => option.value === value)
-  return (
-    <span className="simple-select">
-      <select aria-labelledby={labelledBy} aria-describedby={describedBy} title={selected?.title}
-        value={value} onChange={(event) => onChange(event.target.value)}>
-        {!selected && <option value={value} disabled>{t('ui.selectPlaceholder')}</option>}
-        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-      </select>
-      <ChevronDown size={14} aria-hidden />
-    </span>
-  )
-}
+export { NativeSelect as SettingSelect } from '@/components/ui/native-select'

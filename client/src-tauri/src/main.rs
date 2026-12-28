@@ -955,6 +955,7 @@ fn main() {
             providers::registry::cloud_transcribe,
             providers::registry::cloud_transcribe_raw,
             providers::registry::test_ai_connection,
+            providers::ai_openai_compat::quota::backup_reserved_cents,
             providers::registry::test_asr_connection,
             // 「这家 ASR 拿热词做什么」的唯一权威来源。前端不再自己维护一份清单 ——
             // 那正是 issue #67 的成因（声明和实现分处两侧、无人对账）。

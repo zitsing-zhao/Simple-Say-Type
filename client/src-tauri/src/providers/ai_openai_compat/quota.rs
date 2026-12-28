@@ -15,6 +15,18 @@ fn remaining(until: u64) -> Result<Duration, String> {
     Ok(Duration::from_millis(ms))
 }
 
+/// This month's spending record. APP_DIR keeps test builds out of the real app's one.
+fn ledger_path() -> Option<std::path::PathBuf> {
+    let month = chrono::Utc::now().format("%Y-%m.cents").to_string();
+    Some(dirs::data_local_dir()?.join(crate::defaults::APP_DIR).join("quota").join(month))
+}
+
+/// US cents counted toward the backup's limit this month (UTC).
+#[tauri::command]
+pub fn backup_reserved_cents() -> Result<u64, String> {
+    ledger::reserved(&ledger_path().ok_or("budget")?).ok_or_else(|| "budget".into())
+}
+
 // Only pass rate-limit metadata across IPC. Never include a response body,
 // URL, provider error message or credential in an error.
 fn status_metadata(response: &reqwest::Response) -> String {
@@ -59,10 +71,8 @@ pub(crate) async fn send(request: &CloudPolishRequest, until: u64) -> Result<Clo
             "data_collection": "deny", "zdr": true,
             "max_price":{"prompt":1,"completion":2,"request":0}
         });
-        // APP_DIR keeps test builds out of the real app's spending record.
-        let dir = dirs::data_local_dir().ok_or("budget")?.join(crate::defaults::APP_DIR).join("quota");
-        std::fs::create_dir_all(&dir).map_err(|_| "budget")?;
-        let path = dir.join(chrono::Utc::now().format("%Y-%m.cents").to_string());
+        let path = ledger_path().ok_or("budget")?;
+        std::fs::create_dir_all(path.parent().ok_or("budget")?).map_err(|_| "budget")?;
         if !ledger::reserve(
             &path,
             request.backup_cap_cents.unwrap_or_default(),
