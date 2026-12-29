@@ -6,6 +6,7 @@ import { useT } from '@/i18n/useT'
 import { invoke } from '@/services/bridge'
 import { isWindowsWebView } from '@/services/recorder/windowsDirect'
 import { getSetting, setSetting } from '@/services/store'
+import { readRuntimeStatus, setNativeMode, statusNote, type RuntimeStatus } from './nativeMode'
 import { CardGroup, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
 
 export const SOURCE_URL = 'https://github.com/zitsing-zhao/Simple-Say-Type'
@@ -51,13 +52,46 @@ function IdleUnloadRow() {
   )
 }
 
+function LowMemoryRow({ mic, micLabel }: { mic: string; micLabel: string }) {
+  const [status, setStatus] = useState<RuntimeStatus | null>(null)
+  const [message, setMessage] = useState('')
+
+  useEffect(() => {
+    void readRuntimeStatus().then(setStatus).catch(() => setMessage('Couldn’t read this setting.'))
+  }, [])
+
+  const toggle = async () => {
+    if (!status) return
+    setMessage('')
+    try {
+      const carried = await setNativeMode(!status.enabled, mic, micLabel)
+      setStatus(await readRuntimeStatus())
+      if (!carried) {
+        setMessage('Quit from the tray icon and start the app again. It will use the system default microphone; you can choose another under Dictation.')
+      }
+    } catch {
+      setMessage('Couldn’t apply this setting. Try again.')
+    }
+  }
+
+  return (
+    <SettingRow id="low-memory" title="Low-memory mode"
+      note={message || (status ? statusNote(status) : '')}>
+      {status && <Switch checked={status.enabled} onChange={() => { void toggle() }} labelledBy="low-memory" />}
+    </SettingRow>
+  )
+}
+
 interface GeneralTabProps {
+  /** Microphone saved for the normal mode and its name, carried over to the low-memory mode. */
+  mic: string
+  micLabel: string
   autoStart: boolean
   isDark: boolean
   onToggleAutoStart: () => void
 }
 
-export function GeneralTab({ autoStart, isDark, onToggleAutoStart }: GeneralTabProps) {
+export function GeneralTab({ mic, micLabel, autoStart, isDark, onToggleAutoStart }: GeneralTabProps) {
   const t = useT()
   const ThemeIcon = isDark ? Moon : Sun
 
@@ -71,6 +105,7 @@ export function GeneralTab({ autoStart, isDark, onToggleAutoStart }: GeneralTabP
             <Switch checked={autoStart} onChange={onToggleAutoStart} labelledBy="autostart" />
           </SettingRow>
           {isWindowsWebView() && <IdleUnloadRow />}
+          {isWindowsWebView() && <LowMemoryRow mic={mic} micLabel={micLabel} />}
           <SettingRow id="appearance" title={t('simple.general.appearance')} note={t('simple.general.appearanceNote')}>
             <span className="simple-theme-indicator">
               <ThemeIcon size={15} aria-hidden />

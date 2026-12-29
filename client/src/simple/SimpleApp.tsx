@@ -5,6 +5,7 @@ import { buildMicOptions } from '@/features/settings/utils'
 import { useT } from '@/i18n/useT'
 import { listMicrophones, normalizeSelectedMicId } from '@/services/audio'
 import * as bridge from '@/services/bridge'
+import { listNativeInputs, nativeInputsAsMediaDevices } from '@/services/nativeCapture'
 import { cleanup, initRecorder, refreshRecorderSettings } from '@/services/recorder'
 import { getSetting, setSetting } from '@/services/store'
 import { initAiEnabled } from '@/stores/aiEnabled'
@@ -13,6 +14,7 @@ import { DictationTab } from './DictationTab'
 import { DictionaryTab } from './DictionaryTab'
 import { GeneralTab, SOURCE_URL, UPSTREAM_URL } from './GeneralTab'
 import { QUOTA_WARNING } from '@/services/transcription/quotaFallback'
+import { NATIVE_MIC_KEY } from './nativeMode'
 import { PolishTab, type AiAccessWarning } from './PolishTab'
 import { useSpeechModel } from './useSpeechModel'
 import './simple.css'
@@ -62,22 +64,32 @@ export default function SimpleApp({ native }: { native: boolean }) {
     dark.addEventListener('change', syncTheme)
     const onAiWarning = (event: Event) => setAiWarning((event as CustomEvent<AiAccessWarning>).detail)
     window.addEventListener(QUOTA_WARNING, onAiWarning)
+    // The native recorder may have seen the problem while no window was open.
+    const showAiWarning = (warning: AiAccessWarning | null) => { if (warning) setAiWarning(warning) }
+    const unlisten = native
+      ? bridge.listen<AiAccessWarning>(QUOTA_WARNING, (event) => showAiWarning(event.payload))
+      : null
+    if (native) {
+      void bridge.invoke<AiAccessWarning | null>('recorder_quota_warning', { clear: false }).then(showAiWarning).catch(() => { })
+    }
     void initAiEnabled()
     if (!native) void initRecorder()
     void Promise.all([
       getSetting('shortcutHandsFree', ''),
       getSetting('shortcutEdit', ''),
-      getSetting('selectedMic', ''),
+      getSetting(native ? NATIVE_MIC_KEY : 'selectedMic', ''),
     ]).then(([dictate, edit, selected]) => {
       setDictateKey(dictate)
       setEditKey(edit)
       setMic(normalizeSelectedMicId(selected))
     })
     void bridge.getAutoLaunch().then(setAutoStart).catch(() => { })
-    listMicrophones().then(setMics).catch(() => { })
+    // Never opens the microphone in native mode; the browser list has to, to learn the names.
+    ;(native ? listNativeInputs().then(nativeInputsAsMediaDevices) : listMicrophones()).then(setMics).catch(() => { })
     return () => {
       dark.removeEventListener('change', syncTheme)
       window.removeEventListener(QUOTA_WARNING, onAiWarning)
+      void unlisten?.then((stop) => stop())
       if (!native) cleanup()
     }
   }, [native])
@@ -91,8 +103,13 @@ export default function SimpleApp({ native }: { native: boolean }) {
 
   const changeMic = async (value: string) => {
     setMic(value)
-    await setSetting('selectedMic', value)
-    await refreshRecorderSettings()
+    await setSetting(native ? NATIVE_MIC_KEY : 'selectedMic', value)
+    if (!native) await refreshRecorderSettings()
+  }
+
+  const clearAiWarning = () => {
+    setAiWarning(null)
+    if (native) void bridge.invoke('recorder_quota_warning', { clear: true }).catch(() => { })
   }
 
   const toggleAutoStart = async () => {
@@ -206,10 +223,12 @@ export default function SimpleApp({ native }: { native: boolean }) {
             onChangeMic={(value) => { void changeMic(value) }}
           />
         )}
-        {activeTab === 'polish' && <PolishTab warning={aiWarning} onClearWarning={() => setAiWarning(null)} />}
+        {activeTab === 'polish' && <PolishTab warning={aiWarning} onClearWarning={clearAiWarning} />}
         {activeTab === 'dictionary' && <DictionaryTab />}
         {activeTab === 'general' && (
           <GeneralTab
+            mic={mic}
+            micLabel={mics.find((device) => device.deviceId === mic)?.label ?? ''}
             autoStart={autoStart}
             isDark={isDark}
             onToggleAutoStart={() => { void toggleAutoStart() }}
