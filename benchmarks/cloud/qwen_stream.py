@@ -13,8 +13,9 @@ import websockets
 ap = argparse.ArgumentParser()
 for a in ("--key-file", "--clips", "--out"):
     ap.add_argument(a, required=True)
-ap.add_argument("--host", default="wss://dashscope-intl.aliyuncs.com")
+ap.add_argument("--host", default="wss://ap-southeast-1.maas.qwencloudapi.com", help="QwenCloud, Singapore; keys belong to one region")
 ap.add_argument("--model", default="qwen-audio-3.1-asr-flash-streaming")
+ap.add_argument("--params", default="{}", help="more run-task parameters as JSON, e.g. {\\"disfluency_removal_enabled\\": true}")
 ap.add_argument("--workers", type=int, default=4)
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--seconds", type=float, default=900, help="most audio seconds to send in this run")
@@ -31,12 +32,13 @@ FRAME = 3200
 async def clip(r):
     pcm = Path(r[1]).read_bytes()[44:]
     task, said, t = str(uuid.uuid4()), dict(done="", now=""), {}
+    use = {}
     head = lambda action: {"action": action, "task_id": task, "streaming": "duplex"}
     begin = now()
     async with websockets.connect(a.host + "/api-ws/v1/inference", additional_headers={"Authorization": "bearer " + key}, max_size=None) as ws:
         await ws.send(json.dumps(dict(header=head("run-task"), payload=dict(
             task_group="audio", task="asr", function="recognition", model=a.model, input={},
-            parameters=dict(format="pcm", sample_rate=16000)))))
+            parameters=dict(format="pcm", sample_rate=16000, **json.loads(a.params))))))
         ready = asyncio.Event()
 
         async def listen():
@@ -47,6 +49,7 @@ async def clip(r):
                     t["open"] = now()
                     ready.set()
                 elif kind == "result-generated":
+                    use.update(e["payload"].get("usage") or {})
                     s = e["payload"]["output"].get("sentence") or {}
                     if s.get("text"):  # the whole current sentence, as asr_qwen_audio_stream.rs reads it
                         t.setdefault("first", now())
@@ -56,6 +59,7 @@ async def clip(r):
                             t["text"] = now()
                 elif kind == "task-finished":
                     t["end"] = now()
+                    use.update(e["payload"].get("usage") or {})
                     return
                 elif kind == "task-failed":
                     raise RuntimeError(json.dumps(e["header"])[:300])
@@ -76,7 +80,8 @@ async def clip(r):
     ms = lambda k: round((t[k] - begin) * 1000, 1) if k in t else None
     return dict(id=r[0], text=(said["done"] + said["now"]).strip(), ms=round((t["end"] - stop) * 1000, 1),
                 text_ms=round((t.get("text", stop) - stop) * 1000, 1), open_ms=ms("open"), first_ms=ms("first"),
-                sec=round(len(pcm) / 32000, 2), first=False, waited=0)
+                sec=round(len(pcm) / 32000, 2), first=False, waited=0,
+                tokens=[use.get("input_tokens"), use.get("output_tokens")])
 
 
 async def main():
