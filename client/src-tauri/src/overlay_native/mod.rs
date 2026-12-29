@@ -57,24 +57,25 @@ impl Worker {
         Ok(Self { queue, wake })
     }
 
-    fn post(&self, command: Command) {
-        if self.queue.send(command).is_ok() {
+    /// False when the overlay thread has ended.
+    fn post(&self, command: Command) -> bool {
+        let sent = self.queue.send(command).is_ok();
+        if sent {
             unsafe {
                 let _ = SetEvent(HANDLE(self.wake.as_raw_handle()));
             }
         }
+        sent
     }
 }
 
 impl Overlay for Proxy {
     fn show(&self, run: RunId, view: View, hide_after: Option<Duration>) {
-        let mut failure = None;
-        let worker = self
-            .worker
-            .get_or_init(|| Worker::start(self.events.clone()).map_err(|e| failure = Some(e)).ok());
-        if let Some(worker) = worker {
-            worker.post(Command::Show(run, view, hide_after));
-        } else if let Some(message) = failure {
+        // Without a window every view is reported, not only the first: a result card that nobody
+        // sees must reach the user another way.
+        let worker = self.worker.get_or_init(|| Worker::start(self.events.clone()).ok());
+        if !worker.as_ref().is_some_and(|w| w.post(Command::Show(run, view, hide_after))) {
+            let message = "Overlay thread is not running".to_string();
             report(&self.events, OverlayEvent::Failed { run, message });
         }
     }
@@ -102,4 +103,25 @@ impl Drop for Proxy {
 
 fn report(events: &Events, event: OverlayEvent) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| events(event)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recorder::overlay_api::Tone;
+
+    #[test]
+    fn a_dead_overlay_thread_reports_every_view() {
+        let (tx, rx) = mpsc::channel();
+        let events: Events = Arc::new(move |event| drop(tx.send(event)));
+        let wake = unsafe {
+            Arc::new(OwnedHandle::from_raw_handle(CreateEventW(None, false, false, None).unwrap().0))
+        };
+        let worker = Worker { queue: mpsc::channel().0, wake };
+        let overlay = Proxy { events, worker: OnceLock::from(Some(worker)) };
+        for run in 1..=2 {
+            overlay.show(run, View::Toast { tone: Tone::Info, text: String::new() }, None);
+            assert!(matches!(rx.try_recv(), Ok(OverlayEvent::Failed { run: r, .. }) if r == run));
+        }
+    }
 }
