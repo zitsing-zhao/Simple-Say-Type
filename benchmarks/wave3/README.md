@@ -13,8 +13,9 @@ Start here. Some files below were written before later results and are kept uned
 
 ## Reading the streaming numbers
 
-- CPU time per second of audio fell 17.9% overall and 23.5% pooled over the six long clips (target 30%). p95 finish went
-  from 539 to 376 ms. First caption and all 40 finals are unchanged.
+- CPU time per second of audio fell 17.9% overall and 23.5% pooled over the six long clips (target 30%). p95 from the
+  ASR finish request to the final recognition result (not end of speech, not desktop paste) went from 539 to 376 ms.
+  First-caption median 554 to 559 ms, essentially unchanged. All 40 finals are unchanged.
 - 40 public and synthetic clips, long ones composed, one run each, CPU only, runner only. No desktop app, microphone or
   GPU. The 30 ms feed is simulated, on 2 clips, and one of them finished later (1,050 to 1,130 ms).
 - **Decode work is not decode plus finalize.** For SenseVoice `finalize` runs no model, so its audio span is not

@@ -1407,6 +1407,67 @@ mod tests {
     }
 
     #[test]
+    fn request_finish_during_consolidation_keeps_the_whole_decode_and_reuses_it() {
+        use std::sync::mpsc;
+        const TIMEOUT: Duration = Duration::from_secs(60); // 只防卡死，通过时不会等到
+
+        // 第一次 decode 停在里面，等松键那边放行。
+        struct Held {
+            inner: FakeDecoder,
+            hold: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+            finalized: usize,
+        }
+        impl Decoder for Held {
+            fn early_preview_cuts(&self) -> bool {
+                true
+            }
+
+            fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
+                if let Some((entered, release)) = self.hold.take() {
+                    entered.send(()).unwrap();
+                    release.recv_timeout(TIMEOUT).expect("never released");
+                }
+                self.inner.decode(samples, cancel)
+            }
+
+            fn finalize(&mut self, _: &[f32], text: String, _: Option<&CancelToken>) -> Result<String, String> {
+                self.finalized += 1;
+                Ok(text)
+            }
+        }
+
+        let (mut p, d, audio) = before_first_closed_tick();
+        let (before, attempts, hits) = (d.calls.len(), p.attempted_decodes, p.cache_hits);
+        let (entered, on_entered) = mpsc::channel();
+        let (release, on_release) = mpsc::channel();
+        let mut d = Held { inner: d, hold: Some((entered, on_release)), finalized: 0 };
+        let (shared, cancel) = (Arc::new(Shared::new()), CancelToken::new());
+        let key = {
+            let (shared, cancel) = (Arc::clone(&shared), cancel.clone());
+            std::thread::spawn(move || {
+                on_entered.recv_timeout(TIMEOUT).expect("no decode started");
+                let preview_busy = shared.preview_busy.load(Ordering::SeqCst);
+                request_finish(&shared, &cancel);
+                let canceled = cancel.is_cancelled();
+                release.send(()).unwrap();
+                (preview_busy, canceled)
+            })
+        };
+
+        let gate = PreviewGate { stop: &shared.stop_preview, busy: &shared.preview_busy };
+        let shown = p.tick(&mut d, &audio[p.committed_at..], &cancel, &gate).unwrap().unwrap();
+        assert_eq!(key.join().unwrap(), (false, false), "the whole chunk is not a preview");
+        assert!(shared.stop_preview.load(Ordering::SeqCst) && shared.input.lock().unwrap().finishing);
+
+        let whole = p.finalized.clone().unwrap();
+        assert_eq!(shown, format!("[{}]", whole.len()));
+        assert_eq!(p.finish(&mut d, &audio[p.committed_at..]).unwrap(), shown);
+        assert_eq!(&d.inner.calls[before..], &[whole.len()], "decoded exactly once");
+        assert_eq!((d.finalized, p.attempted_decodes, p.aborted_decodes), (1, attempts + 1, 0));
+        assert_eq!(p.cache_hits, hits + 1, "finish reused it");
+    }
+
+    #[test]
     fn continued_pause_is_idle_and_resume_appends_only_new_speech() {
         let (mut p, mut d, mut audio) = before_first_closed_tick();
         let mut expected = tick(&mut p, &mut d, &audio).unwrap();
