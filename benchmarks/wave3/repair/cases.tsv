@@ -1,0 +1,46 @@
+# name	first pass (ITN on)	second pass (ITN off)	wanted text	suspect words
+# repaired
+stutter_in_english	The deployment pipelineline is green.	the deployment pipeline is green	The deployment pipeline is green.	pipelineline
+stutter_with_letter_between	我的 parentsent，今天来。	我的 parents 今天来	我的 parents，今天来。	parentsent
+stutter_keeps_capitals	Run the TypeSscript compiler.	run the typescript compiler	Run the TypeScript compiler.	TypeSscript
+stutter_before_dropped_particle	刚才我已经切到 routerr了，再测一下接口。	刚才我已经切到 router 再测一下接口	刚才我已经切到 router了，再测一下接口。	routerr
+cut_off_in_chinese	这个模块需要更多opport，而且很清楚。	这个模块需要更多 opportunity 而且很清楚	这个模块需要更多opportunity，而且很清楚。	opport
+cut_to_one_letter	请先提交一个p request。	请先提交一个 pull request	请先提交一个pull request。	p
+cut_name_in_english	Then ask Whis to read it.	then ask whisper to read it	Then ask Whisper to read it.	Whis
+letter_lost_inside	我们去玩baskeball吧。	我们去玩 basketball 吧	我们去玩basketball吧。	baskeball
+shape_replaced	这个dlogg系统不错。	这个 dialogue 系统不错	这个dialogue系统不错。	dlogg
+acronym_completed	把AP的返回值改成JSON格式。	把 a p i 的返回值改成 j s n 格式	把API的返回值改成JSON格式。	AP
+two_words_keep_their_comma	先看typeypescript、opport，再说。	先看 typescript opportunity 再说	先看typescript、opportunity，再说。	typeypescript,opport
+only_word	opportnity	opportunity	opportnity	
+only_word_misshapen	Dlogg.	dialogue	Dialogue.	Dlogg
+# numbers, dates and money stay
+numbers_beside_a_repair	2024年8月上线，预算¥3,500.50，改baskeball。	二零二四年八月上线预算三千五百元五角改 basketball	2024年8月上线，预算¥3,500.50，改basketball。	baskeball
+prefix_currency	Pay $19.99 to Whis on 2026-12-28.	pay nineteen ninety nine to whisper on december twenty eighth	Pay $19.99 to Whisper on 2026-12-28.	Whis
+number_word_not_completed	大概fift个人。	大概 fifty 个人	大概fift个人。	fift
+month_not_completed	是Octob的事。	是 october 的事	是Octob的事。	
+month_not_completed_in_chinese	是octob的事。	是 october 的事	是octob的事。	octob
+unit_and_code_glued	用35mmm镜头和v0.4.0-alphaa.1。	用三十五 mm 镜头和 v zero point four alpha one	用35mmm镜头和v0.4.0-alphaa.1。	
+path_and_mail	打开src/mainn.rs，发给bobb@example.com。	打开 src main rs 发给 bob at example com	打开src/mainn.rs，发给bobb@example.com。	
+price_word	花了USD 200。	花了 u s d 二百	花了USD 200。	
+# clean text stays
+clean_english_never_asks	Brass alloys are widely used across industrial valves.	brass aloys are widely used across industrial valves	Brass alloys are widely used across industrial valves.	
+clean_chinese_never_asks	今天下午三点开会。	今天下午三点开会	今天下午三点开会。	
+chinese_not_touched	这个opport写的很清楚。	这个 opportunity 写得很清楚	这个opportunity写的很清楚。	opport
+acronyms_not_respelled	我读ISM，在IT部门。	我读 i s m 在 i t 部门	我读ISM，在IT部门。	IT
+acronym_not_replaced	Send the JSON payload to Whis now.	send the jo and payload to whisper now	Send the JSON payload to Whisper now.	Whis
+inflection_kept	加一个commit再说。	加一个 commits 再说	加一个commit再说。	commit
+negation_not_added	我们can做到。	我们 cannot 做到	我们can做到。	can
+other_word_kept	那个line要改。	那个 light 要改	那个line要改。	line
+name_kept_when_not_cut	I met Paul there.	i met pole there	I met Paul there.	Paul
+compound_not_joined	用Web socket连接test。	用 websocket 连接 test	用Web socket连接test。	Web,socket,test
+second_pass_stutters	用OOuth登录。	用 oathth 登录	用OOuth登录。	OOuth
+shorter_second_not_a_stutter	改成readds缓存。	改成 read 缓存	改成readds缓存。	readds
+# bad second pass
+second_empty	这个opport不错。		这个opport不错。	opport
+second_blank	这个opport不错。	   	这个opport不错。	opport
+second_truncated	Open the pipelineline and rebase it onto main before the tests.	open the pipeline	Open the pipelineline and rebase it onto main before the tests.	pipelineline
+second_one_noise_word	Open the pipelineline and rebase it onto main.	uh	Open the pipelineline and rebase it onto main.	pipelineline
+second_japanese	这个opport不错。	この opportunity は いい	这个opport不错。	opport
+second_cyrillic	这个opport不错。	это opportunity	这个opport不错。	opport
+second_other_sentence	把opport放在这里。	他说 opportunity 明天才来呢	把opport放在这里。	opport
+first_empty		opportunity		
