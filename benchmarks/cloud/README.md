@@ -45,3 +45,21 @@ the answers.
 
 The first eight overlap: 48 clips do not separate them. These waits include OpenRouter (Whisper turbo took 757 ms straight from
 Groq). Two models ran at a time. Whisper returned nothing for one clip.
+
+## Qwen Audio 3.1, audio sent while speaking
+
+`qwen_stream.py`, the same 50 clips at speaking speed, QwenCloud Singapore from Europe, four at a time, one evening. `ms` runs
+from the last audio frame to the end of the answer; the app's 150 ms tail and the insertion come on top. One run each.
+
+| Model | English | Mixed | All (95%) | Terms of 36 | Wait p50 / p95 / max | 40 s clips | $/h |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| 3.1-asr-flash-streaming | 7.2 | 3.9 | 5.7 (3.1-8.4) | 35 | 548 / 872 / 1031 | 290, 271 | 0.046 |
+| 3.1-asr-flash-message | 7.2 | 4.9 | 6.1 (3.1-9.3) | 34 | 443 / 779 / 845 | 239, 209 | 0.039 |
+| the same, `disfluency_removal_enabled` | 9.6 | 9.4 | 9.5 (5.8-13.6) | 34 | 490 / 774 / 800 | 202, 246 | 0.039 |
+
+- The last row's extra "errors" include fillers and repeats it removes on purpose; the references keep them.
+- **Do not set `vad_model: near_meeting_16k`.** It lost most of the text of 3 of 8 read clips and all of a fourth; with the
+  default the same clips came back whole.
+- Opening the connection took about 1.1 s; the audio of that second was kept and sent, and no text was lost.
+- Frankfurt answers in about 100 ms (Singapore 200) but has no speech model ("Model not exist"). `qwen3.8-flash` polished four
+  short texts there in 862 ms (p50 of 11).
