@@ -40,6 +40,8 @@ The standalone idle check is minimized. It supplies a nonexistent WAV path so ev
 * `parity` takes an estimated 45–50 minutes for `parity-raw` and `parity-light`. The 40 SHA-256 verified clips from `%TEMP%/sst-wave3-baseline/suite` total 564.41 seconds per pass. Compare complete EDIT strings including whitespace, with no normalization. `all` includes both groups.
 * The individual reliability selectors are `opening` (release during an 850 ms open delay), `second-key` (tap, then press again to stop), `cancel` (short release with tap-to-toggle off), `target-changed`, `target-closed`, `gap` (850 ms after packet one), `ai-error` (503), `ai-slow` (4 seconds), `ai-never`, `edit`, `selection-moved` and `password`. Other trials hold the key until clip end. Physical Esc, bare Right Ctrl and real shortcut conflicts still need a person.
 
+`--scenario` takes several names separated by commas, for example to finish an interrupted run.
+
 ## Reading the results
 
 Mode order alternates AB/BA per pair. Consecutive trials with the same mode and style can share a warmed process within latency or parity. The app reads `runtime.nativeEnabled` at startup. Both microphone settings are empty. The page uses direct Windows capture with browser fallback blocked. The WAV backend feeds the normal sink at 48 kHz mono float in 10 ms packets, continuing with silence. Smart and Light use a 250 ms local echo of the ASR input, so a canned answer cannot mask transcription differences. Voice Edit returns EDITED for the selected word. This measures neither hardware latency nor real AI quality.

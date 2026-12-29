@@ -140,7 +140,9 @@ class App:
             delay = end - time.monotonic()
             if delay <= 0:
                 return
-            time.sleep(min(.01, delay))
+            # Answer the app's UI Automation and paste messages at once. A sleep here would add a
+            # few milliseconds to every round trip and show up as latency of the app.
+            ctypes.windll.user32.MsgWaitForMultipleObjects(0, None, False, max(1, int(min(.01, delay)*1000)), 0x04FF)
 
     def request(self, action):
         end = time.monotonic() + 15

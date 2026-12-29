@@ -133,7 +133,7 @@ def dictate(app, trial, mock, rows, stage="dictation"):
             app.wait(.09)
             key.send(target, False)
         if case in ("cancel", "password"):
-            app.wait(.22 if case == "cancel" else 1.5)
+            app.wait(.25 if case == "cancel" else 1.5)
         elif case == "opening":
             until(app, lambda: any(e["event"] == "opening" for e in trace.read()), 4, "no_opening")
             app.wait(.4)

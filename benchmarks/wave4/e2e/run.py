@@ -149,13 +149,17 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--live", action="store_true")
-    parser.add_argument("--scenario", choices=GROUPS + RELIABILITY, default="fast")
+    parser.add_argument("--scenario", default="fast", help="one or more, comma separated: "
+                        + " ".join(GROUPS + RELIABILITY))
     parser.add_argument("--suite", type=Path, default=Path(tempfile.gettempdir()) / "sst-wave3-baseline/suite")
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     clips = suite(args.suite.resolve())
-    trials = list(plan(args.scenario, clips))
+    names = args.scenario.split(",")
+    if unknown := set(names) - set(GROUPS + RELIABILITY):
+        parser.error(f"unknown scenario {sorted(unknown)}")
+    trials = [trial for name in names for trial in plan(name, clips)]
     if not args.live:
         print(f"Verified {len(clips)} clips, {sum(c.seconds for c in clips):.2f} s, {BUNDLE}")
         print("Dry run", len(trials), "trials", dict(Counter(t.case for t in trials)))
