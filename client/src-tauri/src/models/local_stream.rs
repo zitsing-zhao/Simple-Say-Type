@@ -253,7 +253,15 @@ struct Progress {
     vad_base: usize,
     /// VAD 累计耗时，只给收尾日志用：一轮里 VAD 和识别各占多少，决定该优化哪边。
     vad_time: Duration,
-    /// 真正送进模型的次数（复用缓存的不算）。用来判断这一轮的耗时是不是识别花的。
+    /// 每次调用 Decoder::decode 前计入，含成功、中断及其他错误。缓存命中和门控跳过不计。
+    /// 样本数是请求的完整输入，不能推断中断前实际处理量，也不含引擎补零、固定开销或
+    /// finalize 的内部推理。性能以进程 CPU 时间 / 音频秒数为准。
+    attempted_decodes: u32,
+    attempted_samples: u64,
+    /// 上述请求中返回 ABORTED 的子集，样本数同样取请求长度。
+    aborted_decodes: u32,
+    aborted_samples: u64,
+    /// 成功的 decode 次数。用来判断这一轮的耗时是不是识别花的。
     decodes: u32,
     /// 成功的 decode 输入总量（含重复区间和收尾，不含 finalize 内部补标点）。
     decoded_samples: u64,
@@ -293,7 +301,19 @@ impl Progress {
             self.cache_hits += 1;
             return Ok(out.clone());
         }
-        let out = decoder.decode(&region[range.start - base..range.end - base], cancel)?;
+        let samples = &region[range.start - base..range.end - base];
+        self.attempted_decodes += 1;
+        self.attempted_samples += samples.len() as u64;
+        let out = match decoder.decode(samples, cancel) {
+            Ok(out) => out,
+            Err(e) => {
+                if e == gguf_asr::ABORTED {
+                    self.aborted_decodes += 1;
+                    self.aborted_samples += samples.len() as u64;
+                }
+                return Err(e);
+            }
+        };
         self.decodes += 1;
         self.decoded_samples += range.len() as u64;
         let committed_at = self.committed_at;
@@ -794,9 +814,11 @@ fn worker_loop_with_stats(
         use std::io::Write;
         let _ = writeln!(
             std::io::stderr(),
-            "[stream-work] input_samples={} decoded_samples={} decodes={} cache_hits={} cuts={} consolidations={}",
+            "[stream-work] input_samples={} decoded_samples={} decodes={} cache_hits={} cuts={} consolidations={} \
+             attempted_decodes={} attempted_samples={} aborted_decodes={} aborted_samples={}",
             total_len, progress.decoded_samples, progress.decodes, progress.cache_hits,
-            stats.preview_cuts, stats.consolidations
+            stats.preview_cuts, stats.consolidations, progress.attempted_decodes,
+            progress.attempted_samples, progress.aborted_decodes, progress.aborted_samples
         );
     }
     diag::log(
@@ -1167,6 +1189,31 @@ mod tests {
         assert_eq!((p.decodes, p.cache_hits), (1, 1));
         assert_eq!(p.decoded_samples, d.calls[0] as u64);
         assert_eq!(Some(text), shown);
+    }
+
+    #[test]
+    fn decode_work_distinguishes_aborts_errors_success_and_cache_hits() {
+        struct Fail(&'static str);
+        impl Decoder for Fail {
+            fn decode(&mut self, _: &[f32], _: Option<&CancelToken>) -> Result<DecodeOutput, String> {
+                Err(self.0.into())
+            }
+        }
+
+        let audio = [0.0; 32];
+        let mut p = Progress::default();
+        let mut aborted = Fail(gguf_asr::ABORTED);
+        let mut error = Fail("other error");
+        assert_eq!(p.decode_chunk(&mut aborted, 0, &audio, 0..32, None).unwrap_err(), gguf_asr::ABORTED);
+        assert_eq!(p.decode_chunk(&mut error, 0, &audio, 0..16, None).unwrap_err(), "other error");
+        assert_eq!((p.decodes, p.decoded_samples), (0, 0));
+        let mut d = FakeDecoder::default();
+        for _ in 0..2 {
+            p.decode_chunk(&mut d, 0, &audio, 0..32, None).unwrap();
+        }
+        assert_eq!((p.attempted_decodes, p.attempted_samples), (3, 80));
+        assert_eq!((p.aborted_decodes, p.aborted_samples), (1, 32));
+        assert_eq!((p.decodes, p.decoded_samples, p.cache_hits), (1, 32, 1));
     }
 
     #[test]
