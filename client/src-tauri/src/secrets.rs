@@ -132,6 +132,8 @@ fn valid_key(key: &str) -> Result<&str, String> {
 
 #[tauri::command]
 pub fn secret_has(provider: String) -> Result<bool, String> {
+    #[cfg(sst_e2e)]
+    if crate::e2e::enabled() { return Ok(provider == "openai_compat"); }
     Ok(store::read(&target(&provider)?)?.is_some())
 }
 
@@ -148,6 +150,10 @@ pub fn secret_delete(provider: String) -> Result<(), String> {
 /// Fill in the saved key and pin it to the provider's own address. Whatever key or official address
 /// the web side sent is ignored, so a saved key cannot be redirected.
 pub fn resolve(mut config: AiProviderConfig) -> Result<AiProviderConfig, String> {
+    #[cfg(sst_e2e)]
+    if crate::e2e::enabled() {
+        return crate::e2e::mock_config(config);
+    }
     let Some(url) = official_url(&config.provider) else {
         return Err(error_protocol::encode("connect_failed", "Unknown AI provider".to_string()));
     };
@@ -172,6 +178,8 @@ pub fn resolve(mut config: AiProviderConfig) -> Result<AiProviderConfig, String>
 /// refuses, the old copy stays (so the user does not lose the key) but is never used, and the move is
 /// tried again at the next start. Returns a reason code for the log, never the key.
 pub fn migrate_legacy(storage: &Storage) -> &'static str {
+    #[cfg(sst_e2e)]
+    if crate::e2e::enabled() { return "none"; }
     let text = |key: &str| storage.get(key, None).as_str().unwrap_or("").trim().to_string();
     migrate_with(storage, &text("cloudAi.provider"), &text(LEGACY_KEY), |provider, key| {
         let target = target(provider)?;

@@ -33,6 +33,10 @@ pub(crate) fn stop_recorder(id: u64) -> Option<NativeCaptureStats> {
 static REGISTRY: Registry = Registry::new();
 
 pub fn list_devices() -> Result<Vec<NativeInputDevice>, String> {
+    #[cfg(sst_e2e)]
+    if crate::e2e::enabled() {
+        return Ok(vec![wav::device()]);
+    }
     Ok(capture_endpoints_with_ids()?
         .into_iter()
         .filter(|(uid, _)| !uid.is_empty())
@@ -99,10 +103,21 @@ struct Wasapi {
     target: Target,
 }
 
-impl Backend for Wasapi {
-    type Stream = cpal::Stream;
+#[cfg(sst_e2e)]
+mod wav;
 
-    fn open(&mut self, sink: Sink) -> Result<(Opened, cpal::Stream), OpenError> {
+impl Backend for Wasapi {
+    #[cfg(not(sst_e2e))]
+    type Stream = cpal::Stream;
+    #[cfg(sst_e2e)]
+    type Stream = Box<dyn std::any::Any>;
+
+    fn open(&mut self, sink: Sink) -> Result<(Opened, Self::Stream), OpenError> {
+        #[cfg(sst_e2e)]
+        if crate::e2e::enabled() {
+            let (opened, stream) = wav::from_env()?.open(sink)?;
+            return Ok((opened, Box::new(stream)));
+        }
         let (uid, endpoint) = self.target.find(capture_endpoints_with_ids().map_err(OpenError::Failed)?)?;
         let name = endpoint.name;
         let device = cpal::default_host()
@@ -120,10 +135,16 @@ impl Backend for Wasapi {
             .map_err(|e| failed("failed to open the input stream", e))?;
         stream.play().map_err(|e| failed("failed to start the input stream", e))?;
         self.target = Target::Endpoint(uid.clone());
+        #[cfg(sst_e2e)]
+        let stream: Self::Stream = Box::new(stream);
         Ok((Opened { uid, is_default: endpoint.is_default, rate, channels, name }, stream))
     }
 
     fn endpoint_present(&mut self) -> bool {
+        #[cfg(sst_e2e)]
+        if crate::e2e::enabled() {
+            return true;
+        }
         match capture_endpoints_with_ids() {
             Ok(endpoints) => self.target.find(endpoints).is_ok(),
             // Unknown: let reopening decide.

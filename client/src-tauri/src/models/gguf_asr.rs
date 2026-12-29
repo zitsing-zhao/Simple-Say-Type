@@ -539,6 +539,7 @@ fn ensure_loaded_while(model_id: &str, accelerator: &str, gpu_device: &str, want
     );
 
     mark_loaded(&entry.backend, entry.device.as_deref());
+    #[cfg(sst_e2e)] crate::e2e::mark("model_loaded");
     *cache = Some(entry);
     // 必须在释放 CACHE 锁之前刷新；否则空闲守护线程可能在这里插入并卸载
     // 刚加载完成、马上要用于推理的模型。

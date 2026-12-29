@@ -1,6 +1,13 @@
 use std::path::{Path, PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(sst_e2e)");
+    println!("cargo:rerun-if-env-changed=SST_TEST_APP_ID");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("SST_TEST_APP_ID").as_deref() == Ok("com.simplesaytype.e2e")
+    {
+        println!("cargo:rustc-cfg=sst_e2e");
+    }
     // 必须在 tauri_build::build() 之前：tauri.windows.conf.json 里把 transcribe-libs/*
     // 声明成打包资源，而 tauri_build 在构建期就会校验这个 glob 能不能匹配到文件。
     // 目录是这一步生成的，顺序反了会报
