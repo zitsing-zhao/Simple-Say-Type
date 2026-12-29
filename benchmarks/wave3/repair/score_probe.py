@@ -38,6 +38,8 @@ def check_pair(clips: dict[str, dict]) -> list[str]:
     for i, r in clips.items():
         for n, c in enumerate(r["chunks"]):
             failed = "error" in c
+            if c["input"] != "Raw" or c["repeat"] == "Certain":
+                bad.append(f"{i} chunk {n}: finalized again or from an unknown text ({c['input']}, repeat {c['repeat']})")
             want = c["first"] if failed else R.repair(c["first"], c["second"])
             if c["repaired"] != want:
                 bad.append(f"{i} chunk {n}: " + ("a failed second pass changed the text" if failed else "repair.py disagrees"))
@@ -54,6 +56,8 @@ def check_gated(clips: dict[str, dict]) -> list[str]:
     bad = []
     for i, r in clips.items():
         for n, p in enumerate(r["passes"]):
+            if p["input"] == "Unknown":
+                bad.append(f"{i} pass {n}: the text is neither a decode nor an earlier result")
             if p["outcome"] != "Repaired" and p["text"] != p["first"]:
                 bad.append(f"{i} pass {n}: {p['outcome']}, but the text changed")
             if (p["second_ms"] is None) != (p["outcome"] in ("NoSuspects", "NoTime")):
@@ -134,6 +138,8 @@ def main() -> None:
         (hg, gated), (hc, control) = read(o.gated, "gated"), read(o.control, "gated")
         if hc["after_key_ms"] or hc["in_pause_ms"]:
             raise SystemExit("--control must be run with both limits 0")
+        if hg["early_preview_cuts"] != hc["early_preview_cuts"]:
+            raise SystemExit("--gated and --control come from different builds of the app")
         if gated.keys() != control.keys():
             raise SystemExit("--gated and --control hold different clips")
         if bad := check_gated(gated) + check_gated(control):
@@ -147,13 +153,22 @@ def main() -> None:
         phase = lambda x: "after the key" if x["key_to_start_ms"] is not None else "key pressed during it" if x["key_to_end_ms"] is not None else "before the key"
         over = [x["key_to_end_ms"] for x in ran if (x["key_to_end_ms"] or 0) > limit]
         extra = [gated[i]["final_ms"] - control[i]["final_ms"] for i in ids]
-        S["gated"] |= dict(outcomes=dict(Counter(x["outcome"] for x in passes)), started=dict(Counter(map(phase, ran))), ended_over_limit=len(over),
+        again = [x for x in passes if x["repeat"] == "Certain"]
+        maybe = [x for x in passes if x["repeat"] == "Possible"]
+        cuts = [sum(r["preview_cuts"] for r in f.values()) for f in (control, gated)]
+        S["gated"] |= dict(outcomes=dict(Counter(x["outcome"] for x in passes if x["repeat"] == "No")), preview_cuts=cuts,
+                           repeats=dict(certain=len(again), of_changed_text=sum(x["input"] == "AlreadyFinal" for x in again), possible=len(maybe),
+                                        outcomes=dict(Counter(x["outcome"] for x in again + maybe)), second_ms=round(sum(x["second_ms"] or 0 for x in again + maybe), 1)),
+                           started=dict(Counter(map(phase, ran))), ended_over_limit=len(over),
                            final_ms={n: [round(float(np.percentile([r["final_ms"] for r in f.values()], x)), 1) for x in (50, 95)] for n, f in (("control", control), ("gated", gated))},
                            extra_ms=[round(float(np.percentile(extra, x)), 1) for x in (50, 95, 100)])
-        print(f"\nOutcomes per finalized chunk: {S['gated']['outcomes']}. Second passes started: {S['gated']['started']}.")
+        rep = S["gated"]["repeats"]
+        print(f"\nOutcomes per finalized chunk, repeats left out: {S['gated']['outcomes']}. Second passes started, repeats included: {S['gated']['started']}.")
+        print(f"Chunks finalized again: {rep['certain']} certain ({rep['of_changed_text']} with text already changed), {rep['possible']} possible; {rep['outcomes']}, {rep['second_ms']:.0f} ms of second passes.")
+        print(f"Early preview cuts in this app revision: {hg['early_preview_cuts']}. Preview cuts made: control {cuts[0]}, gated {cuts[1]}.")
         print(f"Key to final text, p50 / p95 / max ms: control {q([r['final_ms'] for r in control.values()])}, gated {q([r['final_ms'] for r in gated.values()])}; same clip, gated minus control {q(extra)}.")
         print(f"Second passes that ended more than {limit} ms after the key: {len(over)} of {len(ran)}" + (f", latest {max(over):.0f} ms." if over else ".")
-              + "\nAdmission is an estimate, so the limit is a target and not a cap.")
+              + "\nThe limit counts from the key and includes the first pass. Admission is an estimate: it is a target, not a cap.")
     if o.json:
         o.json.write_text(json.dumps(S, indent=1, ensure_ascii=False) + "\n", "utf-8", newline="\n")
 

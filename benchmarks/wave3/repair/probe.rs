@@ -6,6 +6,7 @@
 #[path = "../../asr/common/harness.rs"]
 mod harness;
 mod latin_repair;
+mod ledger;
 
 mod tauri_stub {
     pub struct AppHandle;
@@ -26,10 +27,14 @@ mod models {
         pub fn checked_model_dir(id: &str) -> Result<std::path::PathBuf, String> {
             Ok(std::path::PathBuf::from(std::env::var("SST_BENCH_MODELS").map_err(|e| e.to_string())?).join(id))
         }
+        /// Named by the engine's own test helpers.
+        #[cfg(test)]
+        pub fn model_dir(id: &str) -> std::path::PathBuf { checked_model_dir(id).unwrap() }
     }
     pub mod local_asr { pub struct LocalAsrResult; }
     pub mod local_vad { include!(concat!(env!("OUT_DIR"), "/local_vad.rs")); }
-    pub mod gguf_asr {
+    /// The app's engine module.
+    pub mod engine {
         include!(concat!(env!("OUT_DIR"), "/gguf_asr.rs"));
 
         /// What `run_cached` does for one chunk, with ITN off: same loaded session, language and tail padding.
@@ -50,16 +55,19 @@ mod models {
             entry.session.run(&input, &opts).map(|t| t.text.trim().to_string()).map_err(|e| format!("Inference failed: {e}"))
         }
     }
-    pub mod local_stream {
-        include!(concat!(env!("OUT_DIR"), "/local_stream.rs"));
+    /// What the app's `local_stream` sees as the engine: everything from the real one, with two calls observed. The
+    /// app's own `EngineDecoder` stays in charge, so whatever its trait has in this revision keeps its real value.
+    pub mod gguf_asr {
+        pub(crate) use super::engine::*;
 
-        use crate::harness::{self, FRAME};
+        use super::engine;
         use crate::latin_repair::{conditional, repair, suspects, Limits};
+        use crate::ledger::{self, Ledger};
         use serde_json::{json, Value};
         use std::cell::{Cell, RefCell};
-        use std::hash::{Hash, Hasher};
-
-        const MODEL: &str = "sensevoice-small-gguf";
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        use transcribe_cpp::CancelToken;
 
         #[derive(Clone)]
         pub struct Setup {
@@ -70,98 +78,92 @@ mod models {
             pub fail: bool,
         }
 
-        fn args(language: &str) -> EngineArgs {
-            EngineArgs { model_id: MODEL.into(), language: language.into(), accelerator: "cpu".into(), gpu_device: String::new() }
+        struct Session { setup: Setup, ledger: Ledger, log: Vec<Value> }
+
+        // One dictation at a time.
+        static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+        /// Apart from SESSION, which is held during a second pass.
+        static KEY: Mutex<Option<Instant>> = Mutex::new(None);
+
+        pub(crate) fn begin(setup: &Setup) {
+            *KEY.lock().unwrap() = None;
+            *SESSION.lock().unwrap() = Some(Session { setup: setup.clone(), ledger: Ledger::default(), log: Vec::new() });
         }
 
-        pub fn load() -> Option<String> {
-            gguf_asr::preload(MODEL, "cpu", "").expect("load");
-            gguf_asr::current_backend()
+        pub(crate) fn press(at: Instant) { *KEY.lock().unwrap() = Some(at); }
+
+        /// The finalized chunks of the session. `text`: the app's result.
+        pub(crate) fn end(text: &str) -> Vec<Value> {
+            let log = SESSION.lock().unwrap().take().expect("probe: no session").log;
+            assert!(text.is_empty() || !log.is_empty(), "the app no longer finalizes chunks through restore_punctuation");
+            log
         }
 
-        fn ms(d: Duration) -> f64 { d.as_secs_f64() * 1000.0 }
+        pub(crate) fn ms(d: Duration) -> f64 { d.as_secs_f64() * 1000.0 }
 
-        fn fingerprint(samples: &[f32]) -> u64 {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            samples.iter().for_each(|s| s.to_bits().hash(&mut h));
-            h.finish()
-        }
+        fn since_key() -> Option<Duration> { KEY.lock().unwrap().map(|k| k.elapsed()) }
 
-        /// The app's decoder. `finalize` is where the app would repair: it gets the samples and the text of a final
-        /// chunk, once, in a pause or after the key.
-        struct Probe {
-            inner: EngineDecoder,
-            setup: Setup,
-            /// First passes so far: samples (as a fingerprint and a length) and time.
-            passes: Vec<(u64, usize, Duration)>,
-            key: Arc<Mutex<Option<Instant>>>,
-            log: Arc<Mutex<Vec<Value>>>,
-        }
-
-        impl Probe {
-            fn new(setup: &Setup) -> Self {
-                Probe {
-                    inner: EngineDecoder::new(args(&setup.language)),
-                    setup: setup.clone(),
-                    passes: Vec::new(),
-                    key: Arc::default(),
-                    log: Arc::default(),
-                }
+        /// Called by `EngineDecoder::decode`.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn transcribe_cancellable_with_meta(
+            model_id: &str,
+            language: &str,
+            accelerator: &str,
+            gpu_device: &str,
+            samples: &[f32],
+            sample_rate: usize,
+            cancel: Option<&CancelToken>,
+        ) -> Result<DecodeOutput, String> {
+            let t = Instant::now();
+            let out = engine::transcribe_cancellable_with_meta(model_id, language, accelerator, gpu_device, samples, sample_rate, cancel)?;
+            let took = t.elapsed();
+            if let Some(s) = SESSION.lock().unwrap().as_mut() {
+                s.ledger.decoded(ledger::key(samples), &out.text, took);
             }
-
-            fn second(&self, samples: &[f32]) -> Result<String, String> {
-                if self.setup.fail {
-                    return Err("--fail-second".into());
-                }
-                gguf_asr::second_pass(MODEL, &self.setup.language, samples, SR)
-            }
+            Ok(out)
         }
 
-        impl Decoder for Probe {
-            fn preload(&mut self) { self.inner.preload() }
+        /// Called by `EngineDecoder::finalize`, where the app would repair: the samples and the text of a final chunk,
+        /// in a pause or after the key.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn restore_punctuation(
+            model_id: &str,
+            language: &str,
+            accelerator: &str,
+            gpu_device: &str,
+            samples: &[f32],
+            sample_rate: usize,
+            text: String,
+            cancel: Option<&CancelToken>,
+        ) -> Result<String, String> {
+            let mut guard = SESSION.lock().unwrap();
+            let s = guard.as_mut().ok_or("probe: no session")?;
+            let id = ledger::key(samples);
+            let entry = s.ledger.finalizing(id, &text)?;
+            let first = engine::restore_punctuation(model_id, language, accelerator, gpu_device, samples, sample_rate, text, cancel)?;
+            let mut row = json!({
+                "samples": samples.len(),
+                "input": format!("{:?}", entry.input),
+                "repeat": format!("{:?}", entry.repeat),
+                "first": first,
+                "first_ms": ms(entry.first_pass),
+            });
+            let fail = s.setup.fail;
+            let second_pass = || {
+                if fail { return Err("--fail-second".to_string()) }
+                engine::second_pass(model_id, language, samples, sample_rate)
+            };
 
-            fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
-                let t = Instant::now();
-                let out = self.inner.decode(samples, cancel)?;
-                let took = t.elapsed();
-                self.passes.push((fingerprint(samples), samples.len(), took));
-                Ok(out)
-            }
-
-            fn is_auto_language(&self) -> bool { self.inner.is_auto_language() }
-
-            fn finalize(&mut self, samples: &[f32], text: String, cancel: Option<&CancelToken>) -> Result<String, String> {
-                let first = self.inner.finalize(samples, text, cancel)?;
-                let id = (fingerprint(samples), samples.len());
-                // The second pass must hear exactly what the first one did.
-                let first_pass = self.passes.iter().rev().find(|p| (p.0, p.1) == id).map(|p| p.2)
-                    .ok_or("probe: no first pass over these samples")?;
-                let mut row = json!({ "samples": samples.len(), "first": first, "first_ms": ms(first_pass) });
-
-                let Some(limits) = self.setup.limits else {
-                    let t = Instant::now();
-                    let second = self.second(samples);
-                    row["second_ms"] = json!(ms(t.elapsed()));
-                    row["suspects"] = suspects(&first).iter().map(|s| json!([s.word, format!("{:?}", s.reason)])).collect();
-                    row["repaired"] = json!(second.as_ref().map_or_else(|_| first.clone(), |s| repair(&first, s)));
-                    match second {
-                        Ok(s) => row["second"] = json!(s),
-                        Err(e) => row["error"] = json!(e),
-                    }
-                    self.log.lock().unwrap().push(row);
-                    return Ok(first);
-                };
-
-                let since_key = || self.key.lock().unwrap().map(|k| k.elapsed());
+            let returned = if let Some(limits) = s.setup.limits {
                 let (began, took, error) = (Cell::new(None), Cell::new(None), RefCell::new(None));
                 let (text, outcome) = conditional(
                     first,
-                    || limits.admits(first_pass, since_key()),
+                    || limits.admits(entry.first_pass, since_key()),
                     || false,
                     || {
                         began.set(since_key());
                         let t = Instant::now();
-                        let second = self.second(samples);
+                        let second = second_pass();
                         took.set(Some(t.elapsed()));
                         second.map_err(|e| { *error.borrow_mut() = Some(e); })
                     },
@@ -174,19 +176,56 @@ mod models {
                 // Null: the key had not been pressed yet.
                 row["key_to_start_ms"] = json!(began.get().map(ms));
                 row["key_to_end_ms"] = json!(ended.map(ms));
-                self.log.lock().unwrap().push(row);
-                Ok(text)
-            }
+                text
+            } else {
+                let t = Instant::now();
+                let second = second_pass();
+                row["second_ms"] = json!(ms(t.elapsed()));
+                row["suspects"] = suspects(&first).iter().map(|s| json!([s.word, format!("{:?}", s.reason)])).collect();
+                row["repaired"] = json!(second.as_ref().map_or_else(|_| first.clone(), |s| repair(&first, s)));
+                match second {
+                    Ok(s) => row["second"] = json!(s),
+                    Err(e) => row["error"] = json!(e),
+                }
+                first
+            };
+            s.ledger.finalized(id, &returned);
+            s.log.push(row);
+            Ok(returned)
+        }
+    }
+    pub mod local_stream {
+        include!(concat!(env!("OUT_DIR"), "/local_stream.rs"));
 
-            fn on_session_end(&mut self) { self.inner.on_session_end() }
+        use super::gguf_asr::{begin, end, ms, press, Setup};
+        use crate::harness::{self, FRAME};
+        use serde_json::{json, Value};
+
+        const MODEL: &str = "sensevoice-small-gguf";
+
+        /// The app shortens previews of SenseVoice early in some revisions. Only for the record: nothing depends on it.
+        pub fn has_early_preview_cuts() -> bool {
+            include_str!(concat!(env!("OUT_DIR"), "/local_stream.rs")).contains("fn early_preview_cuts(")
+        }
+
+        fn decoder(setup: &Setup) -> EngineDecoder {
+            EngineDecoder::new(EngineArgs {
+                model_id: MODEL.into(), language: setup.language.clone(), accelerator: "cpu".into(), gpu_device: String::new(),
+            })
+        }
+
+        pub fn load() -> Option<String> {
+            gguf_asr::preload(MODEL, "cpu", "").expect("load");
+            gguf_asr::current_backend()
         }
 
         /// The final pass alone over the whole recording, planned by the app. Every chunk gets both passes.
         pub fn pair(pcm: &[f32], setup: &Setup) -> Value {
-            let mut d = Probe::new(setup);
+            begin(setup);
+            let mut d = decoder(setup);
             let app_text = Progress::default().finish(&mut d, pcm).expect("decode");
             d.on_session_end();
-            let chunks = std::mem::take(&mut *d.log.lock().unwrap());
+            let chunks = end(&app_text);
             // Joined as the app joins chunks. Null if a chunk has no such text.
             let join = |key: &str| {
                 chunks.iter().map(|c| c[key].as_str()).collect::<Option<Vec<_>>>().map(|parts| {
@@ -202,8 +241,8 @@ mod models {
 
         /// Real-time feed, then the stop key, as `sensevoice-runner live`. The time limits decide about each second pass.
         pub fn gated(pcm: &[f32], setup: &Setup) -> Value {
-            let d = Probe::new(setup);
-            let (key, log) = (Arc::clone(&d.key), Arc::clone(&d.log));
+            begin(setup);
+            let d = decoder(setup);
             let (shared, cancel) = (Arc::new(Shared::new()), CancelToken::new());
             let worker = {
                 let (s, c) = (Arc::clone(&shared), cancel.clone());
@@ -218,12 +257,12 @@ mod models {
                 shared.wake.notify_all();
             }
             let pressed = Instant::now();
-            *key.lock().unwrap() = Some(pressed);
+            press(pressed);
             request_finish(&shared, &cancel);
-            let (text, _) = worker.join().unwrap().expect("stream");
+            let (text, stats) = worker.join().unwrap().expect("stream");
             let final_ms = ms(pressed.elapsed());
-            let passes = std::mem::take(&mut *log.lock().unwrap());
-            json!({ "text": text, "final_ms": final_ms, "passes": passes })
+            let passes = end(&text);
+            json!({ "text": text, "final_ms": final_ms, "preview_cuts": stats.preview_cuts, "passes": passes })
         }
 
         /// The first run pays for page faults.
@@ -231,11 +270,59 @@ mod models {
             let setup = Setup { limits: None, fail: false, ..setup.clone() };
             pair(pcm, &setup);
         }
+
+        /// The app's cache and `Progress::decode_final` with a scripted decoder: no model, no VAD.
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use crate::ledger::{key, Input, Ledger, Repeat};
+
+            #[derive(Default)]
+            struct Scripted { ledger: Ledger, seen: Vec<(Input, Repeat)> }
+
+            impl Decoder for Scripted {
+                fn decode(&mut self, samples: &[f32], _: Option<&CancelToken>) -> Result<DecodeOutput, String> {
+                    let text = format!("raw {}", samples.len());
+                    self.ledger.decoded(key(samples), &text, Duration::ZERO);
+                    Ok(DecodeOutput { text, ..Default::default() })
+                }
+                fn finalize(&mut self, samples: &[f32], text: String, _: Option<&CancelToken>) -> Result<String, String> {
+                    let e = self.ledger.finalizing(key(samples), &text)?;
+                    self.seen.push((e.input, e.repeat));
+                    let text = format!("{text} repaired");
+                    self.ledger.finalized(key(samples), &text);
+                    Ok(text)
+                }
+            }
+
+            fn finalize_in_turn(region: &[f32], ranges: &[Range<usize>]) -> Vec<(Input, Repeat)> {
+                let (mut p, mut d) = (Progress::default(), Scripted::default());
+                for r in ranges {
+                    p.decode_final(&mut d, 0, region, r.clone(), None).unwrap();
+                }
+                d.seen
+            }
+
+            /// Pause (A), pause again (A and more), then the split gives A back. See PROBE.md.
+            #[test]
+            fn a_split_can_finalize_repaired_text_again() {
+                let region: Vec<f32> = (0..30).map(|x| x as f32).collect();
+                let seen = finalize_in_turn(&region, &[0..10, 0..20, 0..10]);
+                assert_eq!(seen, [(Input::Raw, Repeat::No), (Input::Raw, Repeat::No), (Input::AlreadyFinal, Repeat::Certain)]);
+                assert_eq!(finalize_in_turn(&region, &[0..10, 0..10]).len(), 1, "the app skips an immediate repeat");
+            }
+
+            #[test]
+            fn two_ranges_with_equal_samples_are_not_called_a_repeat() {
+                let seen = finalize_in_turn(&[0.0; 30], &[0..10, 10..20]);
+                assert_eq!(seen, [(Input::Raw, Repeat::No), (Input::Raw, Repeat::Possible)]);
+            }
+        }
     }
 }
 
 use harness::*;
-use models::local_stream::{self as ls, Setup};
+use models::{gguf_asr::Setup, local_stream as ls};
 use serde_json::json;
 
 fn main() {
@@ -258,6 +345,7 @@ fn main() {
     let backend = ls::load();
     out.line(json!({
         "run": a[1], "language": setup.language, "backend": backend, "fail_second": setup.fail,
+        "early_preview_cuts": ls::has_early_preview_cuts(),
         "after_key_ms": limits.map(|l| l.after_key.as_millis() as u64), "in_pause_ms": limits.map(|l| l.in_pause.as_millis() as u64),
     }).to_string());
     ls::warm_up(&read_wav(&items[0].wav), &setup);

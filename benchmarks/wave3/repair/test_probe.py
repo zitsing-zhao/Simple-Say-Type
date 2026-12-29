@@ -10,9 +10,9 @@ sp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sp)
 
 FIRST = "这个opport不错。"
-OK = {"first": FIRST, "second": "这个 opportunity 不错", "repaired": "这个opportunity不错。", "suspects": [["opport", "Embedded"]]}
-FAILED = {"first": FIRST, "error": "x", "repaired": FIRST, "suspects": [["opport", "Embedded"]]}
-SKIPPED = {"first": FIRST, "text": FIRST, "outcome": "NoTime", "second_ms": None}
+OK = {"first": FIRST, "second": "这个 opportunity 不错", "repaired": "这个opportunity不错。", "suspects": [["opport", "Embedded"]], "input": "Raw", "repeat": "No"}
+FAILED = {"first": FIRST, "error": "x", "repaired": FIRST, "suspects": [["opport", "Embedded"]], "input": "Raw", "repeat": "No"}
+SKIPPED = {"first": FIRST, "text": FIRST, "outcome": "NoTime", "second_ms": None, "input": "Raw", "repeat": "No"}
 
 
 class Checks(unittest.TestCase):
@@ -26,6 +26,9 @@ class Checks(unittest.TestCase):
         self.assertTrue(self.pair(FAILED, None, repaired=OK["repaired"]))
         self.assertTrue(self.pair(FAILED, "x"))
         self.assertTrue(self.pair(OK, "x", suspects=[]))
+        self.assertEqual(self.pair(OK, "x", repeat="Possible"), [])
+        self.assertTrue(self.pair(OK, "x", repeat="Certain"))
+        self.assertTrue(self.pair(OK, "x", input="AlreadyFinal"))
 
     def test_gated(self):
         run = lambda **c: sp.check_gated({"a": {"passes": [{**SKIPPED, **c}]}})
@@ -35,6 +38,8 @@ class Checks(unittest.TestCase):
         self.assertTrue(run(text=OK["repaired"]))
         self.assertTrue(run(outcome="Failed", second_ms=1.0, text=OK["repaired"]))
         self.assertTrue(run(second_ms=1.0))
+        self.assertEqual(run(input="AlreadyFinal", repeat="Certain"), [])  # reported apart, not an error of the probe
+        self.assertTrue(run(input="Unknown"))
 
 
 if __name__ == "__main__":
