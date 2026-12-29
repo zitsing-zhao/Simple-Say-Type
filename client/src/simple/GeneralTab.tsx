@@ -20,7 +20,7 @@ function IdleUnloadRow() {
   const [error, setError] = useState('')
 
   useEffect(() => {
-    void getSetting<number>(idleKey, 0).then(setMinutes).catch(() => setError('Couldn’t read this setting.'))
+    void getSetting<number>(idleKey).then(setMinutes).catch(() => setError('Couldn’t read this setting.'))
   }, [])
 
   const change = async (value: string) => {

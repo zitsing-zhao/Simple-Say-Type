@@ -149,12 +149,14 @@ def report(directory, rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", action="store_true")
-    mode.add_argument("--live", action="store_true")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--dry-run", action="store_true")
+    kind.add_argument("--live", action="store_true")
     parser.add_argument("--scenario", default="fast", help="one or more, comma separated: "
                         + " ".join(GROUPS + RELIABILITY))
     parser.add_argument("--suite", type=Path, default=Path(tempfile.gettempdir()) / "sst-wave3-baseline/suite")
+    parser.add_argument("--from-clip", type=int, default=1)
+    parser.add_argument("--mode", choices=("classic", "native"), help="only this mode, not for parity")
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
@@ -163,6 +165,10 @@ def main():
     if unknown := set(names) - set(GROUPS + RELIABILITY):
         parser.error(f"unknown scenario {sorted(unknown)}")
     trials = [trial for name in names for trial in plan(name, clips)]
+    # To finish an interrupted parity run.
+    trials = [t for t in trials if t.case != "parity" or t.iteration >= args.from_clip]
+    if args.mode:
+        trials = [t for t in trials if t.mode == args.mode or t.case == "parity"]
     if not args.live:
         print(f"Verified {len(clips)} clips, {sum(c.seconds for c in clips):.2f} s, {BUNDLE}")
         print("Dry run", len(trials), "trials", dict(Counter(t.case for t in trials)))

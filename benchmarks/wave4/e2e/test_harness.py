@@ -33,8 +33,11 @@ class Harness(unittest.TestCase):
 
     def test_schedule(self):
         trials = list(plan("all", [self.trial.clip]*40))
-        self.assertEqual(len(trials), 226)
+        self.assertEqual(len(trials), 224)
         self.assertEqual([t.mode for t in trials[:4]], ["classic", "native", "native", "classic"])
+        native_only = [t for t in trials if t.case in ("edit", "selection-moved")]
+        self.assertEqual([t.mode for t in native_only], ["native"]*2)
+        trials = [t for t in trials if t not in native_only]
         for i in range(0, len(trials), 2):
             a, b = trials[i:i+2]
             self.assertNotEqual(a.mode, b.mode)

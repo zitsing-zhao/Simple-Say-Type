@@ -62,9 +62,10 @@ pub const WEBDAV_INCLUDE_HISTORY: bool = false;
 pub const WEBDAV_INCLUDE_AUDIO: bool = false;
 pub const WEBDAV_KEEP_COUNT: u64 = 5;
 
-/// Default local ASR idle unload timeout (minutes) when the preference is unset. 0 = never, as in V3.
-/// A saved preference always wins. Moving to 10 waits for cold-disk reload measurements.
-pub const LOCAL_ASR_UNLOAD_IDLE_MINUTES: u64 = 0;
+/// Default local ASR idle unload timeout (minutes) when the preference is unset. 0 = never.
+/// A saved preference always wins. Reloading takes about half a second, also from a cold disk, and
+/// overlaps with speech (benchmarks/wave4/e2e/results).
+pub const LOCAL_ASR_UNLOAD_IDLE_MINUTES: u64 = 10;
 
 #[cfg(test)]
 mod tests {

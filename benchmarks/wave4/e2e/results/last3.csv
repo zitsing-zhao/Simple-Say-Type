@@ -1,0 +1,9 @@
+case,mode,style,clip,iteration,stage,pid,ok,failure,opens,closes,sends,changes,decoy_changes,mock_calls,chars,text_sha256,exact,loaded,processes,webviews,sample_ms,key_open_ms,key_packet_ms,key_caption_ms,stop_closed_ms,stop_final_ms,stop_sent_ms,stop_arrival_ms,reload_ms,private_bytes,ws_bytes,cpu_ms,cpu_one_core_pct
+edit,native,smart,short-abrupt/en-0,1,dictation,20360,1,,1,1,1,2,0,1,18,7148443f45b3b8695ba5c0cd4c017f16ecb556074327ab986c538268b924f2d9,,,,,,35.645,53.655,1026.827,175.854,390.925,660.238,661.968,,,,,
+selection-moved,native,smart,short-abrupt/en-0,1,dictation,30496,1,,1,1,0,0,0,1,17,cbb2d50bd9c870e0f098b9230d66d2f74d55544f2e57f1aabe3830443a040eb6,,,,,,31.002,47.023,1034.215,175.629,390.674,,,,,,,
+resources,native,raw,short-abrupt/en-0,1,idle-loaded,19844,1,,,,,,,,,,,1,1,0,5021,,,,,,,,,262311936,277176320,15.625,0.311
+resources,native,raw,short-abrupt/en-0,1,dictation,19844,1,,1,1,1,1,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,29.073,47.455,1039.76,176.216,584.79,592.999,594.612,,,,,
+resources,native,raw,short-abrupt/en-0,1,recording,19844,1,,,,,,,,,,,1,1,0,2023,,,,,,,,,469344256,319918080,2078.125,102.71
+resources,native,raw,short-abrupt/en-0,1,post-30s,19844,1,,,,,,,,,,,1,1,0,5020,,,,,,,,,268685312,300113920,0.0,0.0
+resources,native,raw,short-abrupt/en-0,1,idle-unloaded,19844,1,,,,,,,,,,,0,1,0,5028,,,,,,,,,11083776,43393024,31.25,0.622
+resources,native,raw,short-abrupt/en-0,1,reload,19844,1,,1,1,1,1,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,9.449,26.138,934.074,164.683,575.393,581.709,583.363,431.839,,,,

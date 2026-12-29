@@ -1,0 +1,8 @@
+case,mode,style,clip,iteration,stage,pid,ok,failure,opens,closes,sends,changes,decoy_changes,mock_calls,chars,text_sha256,exact,loaded,processes,webviews,sample_ms,key_open_ms,key_packet_ms,key_caption_ms,stop_closed_ms,stop_final_ms,stop_sent_ms,stop_arrival_ms,reload_ms,private_bytes,ws_bytes,cpu_ms,cpu_one_core_pct
+resources,classic,raw,short-abrupt/en-0,1,idle-loaded,5084,1,,,,,,,,,,,1,9,8,5022,,,,,,,,,502566912,780750848,15.625,0.311
+resources,classic,raw,short-abrupt/en-0,1,dictation,5084,1,,1,1,1,1,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,56.127,78.615,1063.679,170.963,634.669,655.693,660.585,,,,,
+resources,classic,raw,short-abrupt/en-0,1,recording,5084,1,,,,,,,,,,,1,9,8,2016,,,,,,,,,749719552,866693120,2406.25,119.36
+resources,classic,raw,short-abrupt/en-0,1,post-30s,5084,1,,,,,,,,,,,1,9,8,5022,,,,,,,,,536702976,852496384,93.75,1.867
+resources,classic,raw,short-abrupt/en-0,1,idle-unloaded,5084,1,,,,,,,,,,,0,9,8,5028,,,,,,,,,279416832,596361216,62.5,1.243
+resources,classic,raw,short-abrupt/en-0,1,reload,5084,1,,1,1,1,1,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,31.163,44.714,977.721,169.791,533.065,548.694,550.184,476.889,,,,
+resources,native,raw,short-abrupt/en-0,1,dictation,,0,physical input or guard lost,,,,,,,,,,,,,,,,,,,,,,,,,

@@ -91,6 +91,9 @@ class Target:
 
     def focus(self, selection=False):
         gui.ShowWindow(self.hwnd, wc.SW_SHOW)
+        # Windows lets the process that sent the last input take the foreground. 0xE8 is an unassigned
+        # key code that no program reacts to.
+        win32api.keybd_event(0xE8, 0, wc.KEYEVENTF_KEYUP, 0)
         USER.SetForegroundWindow(self.hwnd)
         gui.SetFocus(self.edit)
         if selection:
