@@ -1,0 +1,168 @@
+{
+  "mode": "offline",
+  "scorer_backend": "asr_score_py",
+  "overall": {
+    "n": 44,
+    "audio_sec": 436.03,
+    "nonempty_finals": 44,
+    "ref_tokens": 1099,
+    "error_pct": 5.28,
+    "cpu_ms_per_audio_sec": 173.9,
+    "latency_ms": {
+      "n": 44,
+      "p50": 436.8,
+      "p95": 703.6,
+      "max": 742.5
+    },
+    "terms": {
+      "total": 32,
+      "squashed": 21,
+      "word_ci": 17,
+      "exact_case_word": 15
+    },
+    "surface": {
+      "terminal_punct": "44/44",
+      "en_initial_cap": "22/22",
+      "arabic_digits_preserved": "14/14",
+      "currency_preserved": "4/4"
+    }
+  },
+  "by_bucket": {
+    "heldout-read-en": {
+      "n": 12,
+      "audio_sec": 129.28,
+      "nonempty_finals": 12,
+      "ref_tokens": 272,
+      "error_pct": 1.84,
+      "cpu_ms_per_audio_sec": 180.4,
+      "latency_ms": {
+        "n": 12,
+        "p50": 463.0,
+        "p95": 722.4,
+        "max": 742.5
+      },
+      "terms": null,
+      "surface": {
+        "terminal_punct": "12/12",
+        "en_initial_cap": "12/12",
+        "arabic_digits_preserved": "1/1",
+        "currency_preserved": null
+      }
+    },
+    "heldout-read-zh": {
+      "n": 12,
+      "audio_sec": 166.48,
+      "nonempty_finals": 12,
+      "ref_tokens": 461,
+      "error_pct": 4.99,
+      "cpu_ms_per_audio_sec": 141.2,
+      "latency_ms": {
+        "n": 12,
+        "p50": 498.7,
+        "p95": 679.6,
+        "max": 716.7
+      },
+      "terms": null,
+      "surface": {
+        "terminal_punct": "12/12",
+        "en_initial_cap": null,
+        "arabic_digits_preserved": "4/4",
+        "currency_preserved": null
+      }
+    },
+    "heldout-code-en": {
+      "n": 6,
+      "audio_sec": 33.23,
+      "nonempty_finals": 6,
+      "ref_tokens": 73,
+      "error_pct": 17.81,
+      "cpu_ms_per_audio_sec": 212.1,
+      "latency_ms": {
+        "n": 6,
+        "p50": 309.1,
+        "p95": 349.7,
+        "max": 351.8
+      },
+      "terms": {
+        "total": 18,
+        "squashed": 11,
+        "word_ci": 8,
+        "exact_case_word": 7
+      },
+      "surface": {
+        "terminal_punct": "6/6",
+        "en_initial_cap": "6/6",
+        "arabic_digits_preserved": "1/1",
+        "currency_preserved": null
+      }
+    },
+    "heldout-code-mixed": {
+      "n": 6,
+      "audio_sec": 42.43,
+      "nonempty_finals": 6,
+      "ref_tokens": 122,
+      "error_pct": 8.2,
+      "cpu_ms_per_audio_sec": 204.0,
+      "latency_ms": {
+        "n": 6,
+        "p50": 377.6,
+        "p95": 443.8,
+        "max": 451.0
+      },
+      "terms": {
+        "total": 14,
+        "squashed": 10,
+        "word_ci": 9,
+        "exact_case_word": 8
+      },
+      "surface": {
+        "terminal_punct": "6/6",
+        "en_initial_cap": null,
+        "arabic_digits_preserved": null,
+        "currency_preserved": null
+      }
+    },
+    "heldout-numdatecurr-en": {
+      "n": 4,
+      "audio_sec": 32.86,
+      "nonempty_finals": 4,
+      "ref_tokens": 45,
+      "error_pct": 15.56,
+      "cpu_ms_per_audio_sec": 202.1,
+      "latency_ms": {
+        "n": 4,
+        "p50": 451.9,
+        "p95": 469.3,
+        "max": 470.2
+      },
+      "terms": null,
+      "surface": {
+        "terminal_punct": "4/4",
+        "en_initial_cap": "4/4",
+        "arabic_digits_preserved": "4/4",
+        "currency_preserved": "1/1"
+      }
+    },
+    "heldout-numdatecurr-zh": {
+      "n": 4,
+      "audio_sec": 31.75,
+      "nonempty_finals": 4,
+      "ref_tokens": 126,
+      "error_pct": 0.0,
+      "cpu_ms_per_audio_sec": 209.7,
+      "latency_ms": {
+        "n": 4,
+        "p50": 439.8,
+        "p95": 502.4,
+        "max": 509.8
+      },
+      "terms": null,
+      "surface": {
+        "terminal_punct": "4/4",
+        "en_initial_cap": null,
+        "arabic_digits_preserved": "4/4",
+        "currency_preserved": "3/3"
+      }
+    }
+  }
+}
