@@ -105,6 +105,7 @@ def run_trial(
     max_sustained_other_cpu: float = 20.0,
     stream_work_stats: bool = False,
     dll_dir: Path | None = None,
+    frame_ms: int = 200,
 ) -> tuple[list[dict], dict]:
     preflight_cpu, idle_mb = wait_for_idle(max_preflight_cpu=max_preflight_cpu)
     runner_exe = runner_bin_dir / "sensevoice-runner.exe"
@@ -131,6 +132,8 @@ def run_trial(
         }
         if stream_work_stats:
             env["SAYIT_STREAM_WORK_STATS"] = "1"
+        if frame_ms != 200:
+            env["SST_BENCH_FRAME_MS"] = str(frame_ms)
         cmd = [str(root / runner_exe.name), mode, "--manifest", str(manifest), "--out", str(out_file)]
         other_samples: list[float] = []
         total_samples: list[float] = []
@@ -237,6 +240,7 @@ def main() -> None:
     ap.add_argument("--modes", default="offline,live,memory", help="Comma-separated modes to run")
     ap.add_argument("--memory-runs", type=int, default=3)
     ap.add_argument("--threads", type=int, default=4, help="SAYIT_ASR_THREADS value (e.g. 2, 3, or 4)")
+    ap.add_argument("--frame-ms", type=int, default=200, help="Simulated feed frame size in ms (default 200; 30 for simulated native)")
     ap.add_argument("--stream-work-stats", action="store_true", help="Set SAYIT_STREAM_WORK_STATS=1 and capture [stream-work] stderr lines")
     ap.add_argument("--max-preflight-cpu", type=float, default=12.0)
     ap.add_argument("--max-other-cpu", type=float, default=35.0)
@@ -274,7 +278,7 @@ def main() -> None:
         rows, diag = run_trial(
             models_dir, bin_dir, "live", suite_dir / "suite.tsv",
             threads=args.threads, max_preflight_cpu=args.max_preflight_cpu, max_other_cpu=args.max_other_cpu,
-            stream_work_stats=args.stream_work_stats, dll_dir=dll_dir,
+            stream_work_stats=args.stream_work_stats, dll_dir=dll_dir, frame_ms=args.frame_ms,
         )
         (out_dir / "live.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", "utf-8")
         sw = diag.pop("_stream_work_stats", [])
@@ -301,6 +305,7 @@ def main() -> None:
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "host": host_info(),
         "threads": args.threads,
+        "frame_ms": args.frame_ms,
         "stream_work_stats": args.stream_work_stats,
         "accelerator": "cpu",
         "language": "auto",

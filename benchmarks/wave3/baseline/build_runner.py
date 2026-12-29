@@ -115,9 +115,15 @@ __EARLY_PREVIEW_CUTS_FORWARD__
                     worker_loop_with_stats(1, Some(a), s, c, CountingDecoder { inner: EngineDecoder::new(args()), vol: v })
                 })
             };
+            let frame_len: usize = std::env::var("SST_BENCH_FRAME_MS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|&ms| ms > 0)
+                .map(|ms| SR * ms / 1000)
+                .unwrap_or(FRAME);
             let t0 = Instant::now();
             let mut fed = 0;
-            for frame in pcm.chunks(FRAME) {
+            for frame in pcm.chunks(frame_len) {
                 fed += frame.len();
                 harness::sleep_until(t0 + Duration::from_secs_f64(fed as f64 / SR as f64));
                 shared.input.lock().unwrap().samples.extend_from_slice(frame);
