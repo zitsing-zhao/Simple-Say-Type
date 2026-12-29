@@ -64,6 +64,8 @@ const FIRST_PARTIAL_CONFIRM_VOICED_MS: usize = 600;
 const TENTATIVE_BUDGET: Duration = Duration::from_millis(500);
 /// SenseVoice 上一轮尾句识别已用掉最短休息时间的六成时就尝试缩短预览。
 const EARLY_CUT_BUDGET: Duration = Duration::from_millis(180);
+/// SenseVoice 录音满 12 秒才启用提前切预览。短口述仍按原来的 500 ms 预算切。
+const EARLY_PREVIEW_MIN_SAMPLES: usize = 12 * SR;
 /// 未定稿部分短于这个长度时不切预览：短口述的字幕始终是整块识别的结果，
 /// 和终稿一致，松键时不会跳一下。
 const SOFT_COMMIT_MIN_SEC: usize = 6;
@@ -552,7 +554,8 @@ impl Progress {
         }
 
         // 跑不动整块：在停顿处切预览，切出去的部分之后不再重跑
-        let early = decoder.early_preview_cuts();
+        // base 是本轮取样前的绝对起点。按累计输入判断，不随送帧大小、停顿或定稿换块重置。
+        let early = base + region.len() >= EARLY_PREVIEW_MIN_SAMPLES && decoder.early_preview_cuts();
         if let Some((end, next)) = self.preview_cut(&open, &segments, base, region, early) {
             // 多半刚在停顿时识别过（那时它就是尾句），直接复用
             let out = self.decode_preview(decoder, base, region, self.preview_at..end, cancel, gate)?;
@@ -1310,9 +1313,70 @@ mod tests {
         assert_eq!(p.preview_cut(&open, &separated, base, &region, false), Some((cached, cached + SR)));
     }
 
+    #[test]
+    fn short_speech_keeps_legacy_cuts_but_a_rolling_chunk_can_cut_early() {
+        let mut audio = speech_with_pauses(8);
+        audio.extend_from_slice(&speech()[..13 * SR / 10]);
+        assert!(audio.len() < EARLY_PREVIEW_MIN_SAMPLES);
+        for frame in [SR * 30 / 1000, SR / 5] {
+            // 同一段音频分别放在会话开头和换块之后，只送到最后一个完整帧。
+            let run = |base, early, cost| {
+                let mut p = Progress { committed_at: base, ..Default::default() };
+                let mut d = FakeDecoder { early, ..Default::default() };
+                let (stop, busy) = (AtomicBool::new(false), AtomicBool::new(false));
+                let gate = PreviewGate { stop: &stop, busy: &busy };
+                let mut captions = Vec::new();
+                for end in [13 * SR / 10, audio.len()] {
+                    let region = &audio[..end / frame * frame];
+                    p.last_tail_cost = Some(cost);
+                    captions.push(p.tick(&mut d, region, &CancelToken::new(), &gate).unwrap());
+                }
+                let text = p.finish(&mut d, &audio).unwrap();
+                (p.preview_cuts, captions, d.calls, text)
+            };
+            let short = run(0, true, EARLY_CUT_BUDGET);
+            assert_eq!(short, run(0, false, EARLY_CUT_BUDGET));
+            assert_eq!(short.0, 0);
+            let expensive = run(0, true, TENTATIVE_BUDGET);
+            assert_eq!(expensive, run(0, false, TENTATIVE_BUDGET));
+            assert_eq!(expensive.0, 1, "legacy cut is still available");
+            let rolling = run(STREAM_CHUNK_SEC * SR, true, EARLY_CUT_BUDGET);
+            assert_eq!(rolling.0, 1, "the session threshold must not restart");
+            assert_eq!(rolling.3, short.3);
+        }
+    }
+
+    #[test]
+    fn continuous_native_and_browser_feeds_preserve_initial_schedule_and_final_chunks() {
+        let audio = speech_en().repeat(3); // 连续拼接，不另加停顿，跨越终稿换块。
+        for frame in [SR * 30 / 1000, SR / 5] {
+            let (mut plain, mut candidate) = (Progress::default(), Progress::default());
+            let mut baseline = FakeDecoder::default();
+            let mut early = FakeDecoder { early: true, ..Default::default() };
+            // 固定解码 180 ms、休息 300 ms。各次取样都只看当时已到齐的 30/200 ms 帧。
+            let step = (EARLY_CUT_BUDGET + MIN_INTERVAL).as_millis() as usize * SR / 1000;
+            for now in (step..audio.len()).step_by(step) {
+                let end = now / frame * frame;
+                let region = &audio[..end];
+                plain.last_tail_cost = Some(EARLY_CUT_BUDGET);
+                candidate.last_tail_cost = Some(EARLY_CUT_BUDGET);
+                let expected = tick(&mut plain, &mut baseline, region);
+                let shown = tick(&mut candidate, &mut early, region);
+                if end < EARLY_PREVIEW_MIN_SAMPLES {
+                    assert_eq!(shown, expected);
+                    assert_eq!(early.calls, baseline.calls);
+                    assert_eq!(candidate.preview_cuts, 0);
+                }
+                assert_eq!(candidate.committed_at, plain.committed_at);
+            }
+            assert!(candidate.committed_at > 0);
+            assert_eq!(finish(&mut candidate, &mut early, &audio), finish(&mut plain, &mut baseline, &audio));
+        }
+    }
+
     // 已切过一次预览，下一轮输入补齐当前句和静音，尚未处理停顿。
     fn before_first_closed_tick() -> (Progress, FakeDecoder, Vec<f32>) {
-        let mut audio = speech_with_pauses(8);
+        let mut audio = speech_with_pauses(EARLY_PREVIEW_MIN_SAMPLES / SR);
         let active = audio.len() + 13 * SR / 10;
         audio.extend(speech_with_pauses(1));
         let mut p = Progress::default();
@@ -1413,7 +1477,7 @@ mod tests {
 
     #[test]
     fn stopping_before_an_early_cut_leaves_the_final_pass_intact() {
-        let mut audio = speech_with_pauses(8);
+        let mut audio = speech_with_pauses(EARLY_PREVIEW_MIN_SAMPLES / SR);
         audio.extend_from_slice(&speech()[..13 * SR / 10]);
         let mut d = FakeDecoder { early: true, ..Default::default() };
         let mut p = Progress::default();
