@@ -8,6 +8,8 @@ Minimal, reproducible comparison harness for Simple Say Type Windows (`0.4.0-alp
 
 All scripts and runner sources live strictly under `benchmarks/wave3/models`. Held-out accuracy evaluation stays with C; this harness uses only existing public/cached development fixtures (no tuning, no model weights/audio/text corpora in Git, no modifications to real app data).
 
+**Measured Round 2 results (`simulated` provenance):** [RESULTS.md](RESULTS.md) and [summary.json](summary.json).
+
 ---
 
 ## 1. Pinned Catalog Coordinates (`client/src-tauri/src/models/catalog.rs` @ `093a267`)
@@ -45,7 +47,7 @@ Checked known cache locations via `os.stat` only (zero hashing, zero downloads, 
 **Not feasible without installing an SDK or acquiring external GPU binaries (both prohibited):**
 
 1. `client/src-tauri/Cargo.toml` compiles `transcribe-cpp =0.1.3` on Windows with `default-features = false, features = ["dynamic-backends"]` (CPU-only; no `"vulkan"` or `"cuda"`).
-2. Existing verified DLL directories (`%TEMP%\sst-asr-bench\sv\release` and `D:\Simple-Say-Type\client\src-tauri\transcribe-libs`) contain only `transcribe.dll`, `ggml.dll`, `ggml-base.dll`, and CPU architecture modules (`ggml-cpu-*.dll`). Neither `ggml-vulkan.dll` nor `ggml-cuda.dll` exists.
+2. Existing verified DLL directories (`%TEMP%\sst-asr-bench\sv\release` and `client/src-tauri/transcribe-libs`) contain only `transcribe.dll`, `ggml.dll`, `ggml-base.dll`, and CPU architecture modules (`ggml-cpu-*.dll`). Neither `ggml-vulkan.dll` nor `ggml-cuda.dll` exists.
 3. Neither `VULKAN_SDK` nor `CUDA_PATH` is set in the environment, and the host GPU is an integrated `Intel(R) Arc(TM) Pro Graphics` adapter (no NVIDIA CUDA device).
 4. Consequently, all Round 2 timing runs use **CPU (`--accelerator cpu`)**, and `model-runner devices` records the live runtime device probe (`out/devices.json`) to prove the active backend.
 
@@ -77,8 +79,8 @@ python -I benchmarks/wave3/models/fetch_models.py inspect --work $WORK
 
 ```powershell
 # Reuses cached SenseVoice (0 network bytes) and downloads Fun-ASR Nano + Parakeet (1,368,545,408 B <= 1,500,000,000 B cap).
-# Re-run the exact same command to resume cleanly if interrupted.
-python -I benchmarks/wave3/models/fetch_models.py fetch --work $WORK --models all --allow-download --source mirror
+# Prefers official HuggingFace HTTPS with automatic catalog mirror fallback. Re-run to resume cleanly if interrupted.
+python -I benchmarks/wave3/models/fetch_models.py fetch --work $WORK --models all --allow-download --source official
 python -I benchmarks/wave3/models/fetch_models.py verify --work $WORK --models all
 ```
 
@@ -101,20 +103,26 @@ Pop-Location
 ```powershell
 # Quick smoke check first (16 tech-* clips, ~1-2 min):
 uv run --offline --with psutil python -I benchmarks/wave3/models/run.py `
-  --work "$WORK-smoke" --fixtures $FIXTURES --models-dir "$WORK\models" `
-  --runner "$FIXTURES\sv\release\model-runner.exe" --profile smoke
+  --work $WORK --fixtures $FIXTURES --runner "$WORK\bin\model-runner.exe" `
+  --tag out_smoke --profile smoke --only devices,offline,memory --memory-runs 1 --threads 4
 
-# Full Round 2 comparison (136 dev offline clips, interleaved live blocks, 3x fresh memory trials):
+# Primary 4-thread full Round 2 comparison (136 dev offline clips, interleaved live blocks, 3x fresh memory trials):
 uv run --offline --with psutil python -I benchmarks/wave3/models/run.py `
-  --work $WORK --fixtures $FIXTURES --models-dir "$WORK\models" `
-  --runner "$FIXTURES\sv\release\model-runner.exe" --profile full --threads auto
+  --work $WORK --fixtures $FIXTURES --runner "$WORK\bin\model-runner.exe" `
+  --tag out --profile full --threads 4
+
+# Supplementary default-thread (--threads auto) delta for Fun-ASR Nano & Parakeet:
+uv run --offline --with psutil python -I benchmarks/wave3/models/run.py `
+  --work $WORK --fixtures $FIXTURES --runner "$WORK\bin\model-runner.exe" `
+  --tag out_default_threads --profile full --models funasr,parakeet --only devices,offline,memory --memory-runs 3 --threads auto
 ```
 
 ### Step 5: Score accuracy, latency, memory, and first caption / finish
 
 ```powershell
 uv run --offline --with numpy,whisper-normalizer,cn2an,zhconv python -I benchmarks/wave3/models/score.py `
-  --work $WORK --fixtures $FIXTURES --write
+  --work $WORK --fixtures $FIXTURES --tag out --default-threads-tag out_default_threads `
+  --write --write-summary benchmarks/wave3/models/summary.json --write-report benchmarks/wave3/models/RESULTS.md
 ```
 
 Outputs are written to `$WORK\out\summary.json` and `$WORK\out\REPORT.md` (outside Git).

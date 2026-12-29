@@ -314,6 +314,7 @@ def download_resumable(
             )
 
         last_err: str | None = None
+        used_source: str = "existing_part"
         for src_name, url in ordered_urls(model, source_pref):
             offset = stat_size(part_path) or 0
             if offset >= expected_size:
@@ -430,6 +431,7 @@ def download_resumable(
 
                     if offset == expected_size:
                         last_err = None
+                        used_source = src_name
                         break
                     last_err = f"stream ended early at {offset:,}/{expected_size:,} bytes"
                     print(f"[{model['alias']}] {src_name}: {last_err}; partial preserved for resume", flush=True)
@@ -449,6 +451,8 @@ def download_resumable(
                 f"Re-run the same command to resume. Last error: {last_err}"
             )
 
+    if existing_part == expected_size:
+        used_source = "existing_part"
     print(f"[{model['alias']}] verifying SHA-256 of {part_path.name} ...", flush=True)
     ok, detail = verify_exact_file(part_path, expected_size, expected_sha)
     if not ok:
@@ -456,6 +460,14 @@ def download_resumable(
         part_meta_path(part_path).unlink(missing_ok=True)
         raise SystemExit(f"Verification failed for {model['id']}: {detail} (corrupted partial removed)")
 
+    ledger.setdefault("verified_models", {})
+    ledger["verified_models"][model["id"]] = {
+        "file": model["file"],
+        "size_bytes": expected_size,
+        "sha256": detail,
+        "source_used": used_source,
+    }
+    save_ledger(dest_models, ledger)
     os.replace(part_path, final_path)
     part_meta_path(part_path).unlink(missing_ok=True)
     print(f"[{model['alias']}] verified OK -> {final_path}", flush=True)
@@ -538,6 +550,14 @@ def cmd_fetch(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
             print(f"[{m['alias']}] found in work models ({expected_size:,} bytes); verifying SHA-256 ...", flush=True)
             ok, detail = verify_exact_file(dst_file, expected_size, expected_sha)
             if ok:
+                ledger.setdefault("verified_models", {})
+                ledger["verified_models"].setdefault(m["id"], {
+                    "file": m["file"],
+                    "size_bytes": expected_size,
+                    "sha256": detail,
+                    "source_used": "cache:work_models",
+                })
+                save_ledger(dest_models, ledger)
                 print(f"[{m['alias']}] cache verified OK", flush=True)
                 continue
             print(f"[{m['alias']}] work cache corrupted ({detail}); removing work copy only", flush=True)
@@ -562,6 +582,14 @@ def cmd_fetch(args: argparse.Namespace, catalog: dict[str, Any]) -> int:
             ok, detail = verify_exact_file(tmp_copy, expected_size, expected_sha)
             if ok:
                 os.replace(tmp_copy, dst_file)
+                ledger.setdefault("verified_models", {})
+                ledger["verified_models"][m["id"]] = {
+                    "file": m["file"],
+                    "size_bytes": expected_size,
+                    "sha256": detail,
+                    "source_used": f"cache:{label}",
+                }
+                save_ledger(dest_models, ledger)
                 print(f"[{m['alias']}] copied and verified OK (0 network bytes)", flush=True)
                 copied = True
                 break
@@ -614,7 +642,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--work", type=Path, default=default_work_dir())
     p_fetch.add_argument("--models", default="all", help="Comma-separated aliases/IDs or 'all'")
     p_fetch.add_argument("--allow-download", action="store_true", help="Permit network downloads up to budget")
-    p_fetch.add_argument("--source", choices=["mirror", "official"], default="mirror")
+    p_fetch.add_argument("--source", choices=["official", "mirror"], default="official")
     p_fetch.add_argument("--budget-bytes", type=int, default=None, help="Download cap in bytes (default: catalog 1,500,000,000)")
     p_fetch.add_argument("--override-approved-budget", action="store_true")
     p_fetch.add_argument("--timeout", type=int, default=60, help="Per-read socket timeout in seconds")

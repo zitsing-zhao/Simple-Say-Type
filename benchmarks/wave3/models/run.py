@@ -307,6 +307,7 @@ def run_step(
         except psutil.NoSuchProcess:
             break
 
+    p.wait()
     stderr_txt = p.stderr.read().decode("utf-8", errors="replace") if p.stderr else ""
     if p.returncode != 0:
         raise SystemExit(f"{name} failed (exit {p.returncode}):\n{stderr_txt[-2000:]}")
@@ -345,7 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--only", default="devices,offline,live,memory", help="Comma-separated phases")
     ap.add_argument("--profile", choices=["full", "smoke"], default="full")
     ap.add_argument("--include-derived", action="store_true", help="Include quiet/babble/hiss/pause3s derived sets in offline")
-    ap.add_argument("--threads", default="auto", help="'auto' (app per-arch default) or integer SAYIT_ASR_THREADS override")
+    ap.add_argument("--tag", default="out", help="Output subdirectory under --work (e.g. out, out_smoke, out_default_threads)")
+    ap.add_argument("--threads", default="4", help="Integer SAYIT_ASR_THREADS (primary: 4) or 'auto' (app per-arch default)")
     ap.add_argument("--accelerator", choices=["cpu", "auto", "gpu"], default="cpu")
     ap.add_argument("--language", default="auto")
     ap.add_argument("--memory-runs", type=int, default=3)
@@ -363,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     chosen = select_models(catalog, args.models)
     only = {s.strip().lower() for s in args.only.split(",") if s.strip()}
 
-    out_dir = work / "out"
+    out_dir = work / args.tag
     out_dir.mkdir(parents=True, exist_ok=True)
     manifests = build_manifests(fixtures, out_dir / "manifests", args.profile, args.include_derived)
     sandbox_dir = out_dir / "sandbox_env"
@@ -388,15 +390,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     plan = {
+        "provenance": "simulated",
         "catalog_source_commit": catalog["catalog_source_commit"],
+        "tag": args.tag,
         "profile": args.profile,
         "include_derived": args.include_derived,
         "threads": args.threads,
         "accelerator": args.accelerator,
         "language": args.language,
-        "fixtures_dir": str(fixtures),
-        "models_dir": str(models_dir),
-        "runner": str(runner),
+        "max_other_cpu_gate": args.max_other_cpu,
+        "idle_check": not args.no_idle_check,
         "models": [m["id"] for m in chosen],
         "manifests": manifests,
     }

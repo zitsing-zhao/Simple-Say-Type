@@ -104,15 +104,13 @@ mod models {
         }
 
         /// Final pass alone (Silero VAD + chunked decode + punctuation retry where enabled).
-        pub fn offline(cfg: &RunConfig, pcm: &[f32]) -> (String, f64) {
+        pub fn offline(cfg: &RunConfig, pcm: &[f32]) -> Result<(String, f64), String> {
             let mut d = EngineDecoder::new(cfg.args());
             let t = Instant::now();
-            let text = Progress::default()
-                .finish(&mut d, pcm)
-                .unwrap_or_else(|e| panic!("offline decode {} failed: {e}", cfg.model_id));
+            let res = Progress::default().finish(&mut d, pcm);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             d.on_session_end();
-            (text, ms)
+            res.map(|text| (text, ms))
         }
 
         pub struct Live {
@@ -127,7 +125,7 @@ mod models {
         }
 
         /// Real-time 200 ms frame feed followed by stop key (`request_finish`).
-        pub fn live(cfg: &RunConfig, pcm: &[f32]) -> Live {
+        pub fn live(cfg: &RunConfig, pcm: &[f32]) -> Result<Live, String> {
             let app = AppHandle::default();
             let (shared, cancel) = (Arc::new(Shared::new()), CancelToken::new());
             let args = cfg.args();
@@ -149,8 +147,7 @@ mod models {
             request_finish(&shared, &cancel);
             let (text, stats) = h
                 .join()
-                .unwrap()
-                .unwrap_or_else(|e| panic!("live stream {} failed: {e}", cfg.model_id));
+                .map_err(|_| "live worker thread panicked".to_string())??;
             let final_ms = t1.elapsed().as_secs_f64() * 1000.0;
             let partials = app
                 .0
@@ -159,7 +156,7 @@ mod models {
                 .iter()
                 .map(|(t, s)| ((*t - t0).as_secs_f64() * 1000.0, s.clone()))
                 .collect();
-            Live {
+            Ok(Live {
                 text,
                 partials,
                 final_ms,
@@ -168,7 +165,7 @@ mod models {
                 vad_ms: stats.vad_ms,
                 preview_cuts: stats.preview_cuts,
                 consolidations: stats.consolidations,
-            }
+            })
         }
     }
 }
@@ -245,15 +242,29 @@ fn main() {
             for it in &items {
                 let pcm = read_wav(&it.wav);
                 let c = cpu_ms();
-                let (text, ms) = ls::offline(&cfg, &pcm);
-                let cpu = cpu_ms() - c;
-                out.line(format!(
-                    "{{\"id\":{},{meta},\"sec\":{:.3},\"text\":{},\"ms\":{ms:.1},\"cpu_ms\":{cpu:.1},{}}}",
-                    esc(&it.id),
-                    pcm.len() as f64 / SR as f64,
-                    esc(&text),
-                    mem_json()
-                ));
+                let t0 = std::time::Instant::now();
+                let sec = pcm.len() as f64 / SR as f64;
+                match ls::offline(&cfg, &pcm) {
+                    Ok((text, ms)) => {
+                        let cpu = cpu_ms() - c;
+                        out.line(format!(
+                            "{{\"id\":{},{meta},\"ok\":true,\"sec\":{sec:.3},\"text\":{},\"ms\":{ms:.1},\"cpu_ms\":{cpu:.1},{}}}",
+                            esc(&it.id),
+                            esc(&text),
+                            mem_json()
+                        ));
+                    }
+                    Err(err) => {
+                        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        let cpu = cpu_ms() - c;
+                        out.line(format!(
+                            "{{\"id\":{},{meta},\"ok\":false,\"error\":{},\"sec\":{sec:.3},\"text\":\"\",\"ms\":{ms:.1},\"cpu_ms\":{cpu:.1},{}}}",
+                            esc(&it.id),
+                            esc(&err),
+                            mem_json()
+                        ));
+                    }
+                }
             }
         }
         "live" => {
@@ -261,27 +272,39 @@ fn main() {
             for it in &items {
                 let pcm = read_wav(&it.wav);
                 let c = cpu_ms();
-                let r = ls::live(&cfg, &pcm);
-                let cpu = cpu_ms() - c;
-                let p: Vec<String> = r
-                    .partials
-                    .iter()
-                    .map(|(t, s)| format!("[{t:.1},{}]", esc(s)))
-                    .collect();
-                out.line(format!(
-                    "{{\"id\":{},{meta},\"sec\":{:.3},\"text\":{},\"final_ms\":{:.1},\"cpu_ms\":{cpu:.1},\"first_partial_ms\":{},\"ticks\":{},\"vad_ms\":{},\"preview_cuts\":{},\"consolidations\":{},\"partials\":[{}],{}}}",
-                    esc(&it.id),
-                    pcm.len() as f64 / SR as f64,
-                    esc(&r.text),
-                    r.final_ms,
-                    r.first_partial_ms,
-                    r.ticks,
-                    r.vad_ms,
-                    r.preview_cuts,
-                    r.consolidations,
-                    p.join(","),
-                    mem_json()
-                ));
+                let sec = pcm.len() as f64 / SR as f64;
+                match ls::live(&cfg, &pcm) {
+                    Ok(r) => {
+                        let cpu = cpu_ms() - c;
+                        let p: Vec<String> = r
+                            .partials
+                            .iter()
+                            .map(|(t, s)| format!("[{t:.1},{}]", esc(s)))
+                            .collect();
+                        out.line(format!(
+                            "{{\"id\":{},{meta},\"ok\":true,\"sec\":{sec:.3},\"text\":{},\"final_ms\":{:.1},\"cpu_ms\":{cpu:.1},\"first_partial_ms\":{},\"ticks\":{},\"vad_ms\":{},\"preview_cuts\":{},\"consolidations\":{},\"partials\":[{}],{}}}",
+                            esc(&it.id),
+                            esc(&r.text),
+                            r.final_ms,
+                            r.first_partial_ms,
+                            r.ticks,
+                            r.vad_ms,
+                            r.preview_cuts,
+                            r.consolidations,
+                            p.join(","),
+                            mem_json()
+                        ));
+                    }
+                    Err(err) => {
+                        let cpu = cpu_ms() - c;
+                        out.line(format!(
+                            "{{\"id\":{},{meta},\"ok\":false,\"error\":{},\"sec\":{sec:.3},\"text\":\"\",\"final_ms\":0.0,\"cpu_ms\":{cpu:.1},\"first_partial_ms\":0,\"ticks\":0,\"vad_ms\":0,\"preview_cuts\":0,\"consolidations\":0,\"partials\":[],{}}}",
+                            esc(&it.id),
+                            esc(&err),
+                            mem_json()
+                        ));
+                    }
+                }
                 std::thread::sleep(std::time::Duration::from_millis(300));
             }
         }
@@ -296,16 +319,16 @@ fn main() {
             step("loaded", load_ms, &meta);
             let pcm = read_wav(&items[0].wav);
             for i in 0..3 {
-                let (_, ms) = ls::offline(&cfg, &pcm);
+                let (_, ms) = ls::offline(&cfg, &pcm).unwrap_or_else(|e| panic!("memory decode{i} failed: {e}"));
                 step(&format!("decode{i}"), ms, &meta);
             }
             empty_working_set();
             step("working set emptied", 0.0, &meta);
             std::thread::sleep(std::time::Duration::from_secs(5));
             step("idle 5 s after emptying", 0.0, &meta);
-            let (_, ms) = ls::offline(&cfg, &pcm);
+            let (_, ms) = ls::offline(&cfg, &pcm).unwrap_or_else(|e| panic!("memory post-empty1 failed: {e}"));
             step("first decode after emptying", ms, &meta);
-            let (_, ms) = ls::offline(&cfg, &pcm);
+            let (_, ms) = ls::offline(&cfg, &pcm).unwrap_or_else(|e| panic!("memory post-empty2 failed: {e}"));
             step("second decode after emptying", ms, &meta);
             let t_unload = std::time::Instant::now();
             gguf_asr::unload();
@@ -314,7 +337,7 @@ fn main() {
             let reload_ms = ls::load(&cfg);
             let meta_after = bound_meta_json(&cfg.model_id);
             step("reloaded", reload_ms, &meta_after);
-            let (_, ms) = ls::offline(&cfg, &pcm);
+            let (_, ms) = ls::offline(&cfg, &pcm).unwrap_or_else(|e| panic!("memory post-reload failed: {e}"));
             step("first decode after reload", ms, &meta_after);
             out.line(format!(
                 "{{\"step\":\"process start\",{meta},{start_mem}}}"
