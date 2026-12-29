@@ -17,6 +17,12 @@ mod net_policy;
 mod path_guard;
 mod ipc_body;
 mod platform;
+#[cfg(windows)]
+mod overlay_native;
+#[cfg(windows)]
+mod recorder;
+#[cfg(windows)]
+mod textproc;
 
 use storage::Storage;
 use window::WindowState;
