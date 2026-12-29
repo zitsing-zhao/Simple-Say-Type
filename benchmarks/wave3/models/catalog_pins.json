@@ -1,0 +1,80 @@
+{
+  "catalog_source_commit": "093a267",
+  "catalog_source_file": "client/src-tauri/src/models/catalog.rs",
+  "optional_download_budget_bytes": 1500000000,
+  "expected_optional_download_bytes": 1368545408,
+  "models": [
+    {
+      "id": "sensevoice-small-gguf",
+      "alias": "sv",
+      "name": "SenseVoice Small",
+      "quant": "Q8_0",
+      "arch": "sensevoice",
+      "file": "SenseVoiceSmall-Q8_0.gguf",
+      "size_bytes": 252684608,
+      "sha256": "6c759ee4c9748c9b3f7a5a60ca74f0f7e685fb9d45d1378fce7cfd62f59adf29",
+      "optional_download": false,
+      "supported_langs": ["en", "zh", "mixed"],
+      "app_languages": ["zh", "en", "ja", "ko", "yue"],
+      "default_language_arg": "auto",
+      "sources": [
+        {
+          "name": "HuggingFace Mirror",
+          "url": "https://hf-mirror.com/cswk/sayit-asr-gguf/resolve/main/SenseVoiceSmall-Q8_0.gguf"
+        },
+        {
+          "name": "HuggingFace",
+          "url": "https://huggingface.co/cswk/sayit-asr-gguf/resolve/main/SenseVoiceSmall-Q8_0.gguf"
+        }
+      ]
+    },
+    {
+      "id": "funasr-nano-2512-gguf",
+      "alias": "funasr",
+      "name": "Fun-ASR Nano 2512",
+      "quant": "Q8_0",
+      "arch": "funasr_nano",
+      "file": "Fun-ASR-Nano-2512-Q8_0.gguf",
+      "size_bytes": 891270912,
+      "sha256": "681caef6df15a2c0e153b40ca7fe4087fdf65751fa5e6fe605d8a75dff969e61",
+      "optional_download": true,
+      "supported_langs": ["en", "zh", "mixed"],
+      "app_languages": ["zh", "en", "ja"],
+      "default_language_arg": "auto",
+      "sources": [
+        {
+          "name": "HuggingFace Mirror",
+          "url": "https://hf-mirror.com/cswk/sayit-asr-gguf/resolve/main/Fun-ASR-Nano-2512-Q8_0.gguf"
+        },
+        {
+          "name": "HuggingFace",
+          "url": "https://huggingface.co/cswk/sayit-asr-gguf/resolve/main/Fun-ASR-Nano-2512-Q8_0.gguf"
+        }
+      ]
+    },
+    {
+      "id": "parakeet-unified-en-0.6b-gguf",
+      "alias": "parakeet",
+      "name": "Parakeet Unified EN",
+      "quant": "Q4_K_M",
+      "arch": "parakeet",
+      "file": "parakeet-unified-en-0.6b-Q4_K_M.gguf",
+      "size_bytes": 477274496,
+      "sha256": "a8bf3de2b393bd14ead5a858c3748d5e3b07a20fdeabdd3b498fba4f463fa929",
+      "optional_download": true,
+      "supported_langs": ["en"],
+      "app_languages": ["en"],
+      "default_language_arg": "auto",
+      "sources": [
+        {
+          "name": "HuggingFace Mirror",
+          "url": "https://hf-mirror.com/cswk/sayit-asr-gguf/resolve/main/parakeet-unified-en-0.6b-Q4_K_M.gguf"
+        },
+        {
+          "name": "HuggingFace",
+          "url": "https://huggingface.co/cswk/sayit-asr-gguf/resolve/main/parakeet-unified-en-0.6b-Q4_K_M.gguf"
+        }
+      ]
+    }
+  ]
+}

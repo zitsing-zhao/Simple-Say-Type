@@ -1,0 +1,13 @@
+# Never commit downloaded models, audio fixtures, or benchmark outputs.
+*.gguf
+*.gguf.part
+*.part
+*.part.meta.json
+*.tmp
+*.wav
+*.jsonl
+*.tsv
+work/
+out/
+__pycache__/
+*.pyc
