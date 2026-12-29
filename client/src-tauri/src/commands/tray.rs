@@ -46,9 +46,7 @@ fn current_ai_enabled(storage: &Storage) -> bool {
 }
 
 fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        crate::window::show_main_window(&window);
-    }
+    crate::runtime::open_settings(app, false);
 }
 
 /// 勾选和括号里的状态文字一起更新，两者必须同源，否则会出现「打着勾、写着已关闭」。
@@ -109,6 +107,7 @@ fn tray_icon(app: &AppHandle) -> tauri::Result<tauri::image::Image<'static>> {
     let tray_scale = app
         .get_webview_window("main")
         .and_then(|window| window.scale_factor().ok())
+        .or_else(|| app.primary_monitor().ok().flatten().map(|monitor| monitor.scale_factor()))
         .unwrap_or(1.0);
     let (bytes, size): (&'static [u8], u32) = if tray_scale >= 1.75 {
         (include_bytes!("../../icons/tray-32.png"), 32)

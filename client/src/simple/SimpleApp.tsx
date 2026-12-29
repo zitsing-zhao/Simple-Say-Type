@@ -32,7 +32,7 @@ const TABS: ReadonlyArray<{
 const drag = { WebkitAppRegion: 'drag' } as CSSProperties
 const noDrag = { WebkitAppRegion: 'no-drag' } as CSSProperties
 
-export default function SimpleApp() {
+export default function SimpleApp({ native }: { native: boolean }) {
   const t = useT()
   const [activeTab, setActiveTab] = useState<TabId>('dictation')
   const [isDark, setIsDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
@@ -63,7 +63,7 @@ export default function SimpleApp() {
     const onAiWarning = (event: Event) => setAiWarning((event as CustomEvent<AiAccessWarning>).detail)
     window.addEventListener(QUOTA_WARNING, onAiWarning)
     void initAiEnabled()
-    void initRecorder()
+    if (!native) void initRecorder()
     void Promise.all([
       getSetting('shortcutHandsFree', ''),
       getSetting('shortcutEdit', ''),
@@ -78,9 +78,9 @@ export default function SimpleApp() {
     return () => {
       dark.removeEventListener('change', syncTheme)
       window.removeEventListener(QUOTA_WARNING, onAiWarning)
-      cleanup()
+      if (!native) cleanup()
     }
-  }, [])
+  }, [native])
 
   const changeKey = async (setting: 'shortcutHandsFree' | 'shortcutEdit', value: string) => {
     if (setting === 'shortcutEdit') setEditKey(value)
