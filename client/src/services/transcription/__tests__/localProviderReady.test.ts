@@ -34,6 +34,8 @@ describe('LocalProvider 的就绪判定', () => {
     const provider = new LocalProvider()
     await provider.connect({})
     expect(provider.isReady()).toBe(true)
+    // An idle connection must leave an unloaded model alone.
+    expect(invokeMock).not.toHaveBeenCalledWith('preload_local_model', expect.anything())
   })
 
   it('模型没下载 → 未就绪（设置页写着"按下快捷键不会有反应"，就必须真的拦住）', async () => {
@@ -78,42 +80,5 @@ describe('LocalProvider 的就绪判定', () => {
     const provider = new LocalProvider()
     await provider.connect({})
     expect(provider.isReady()).toBe(false)
-  })
-
-  it('已下载但预加载失败 → 仍算就绪（真正原因留给识别阶段报，不谎称"没下载"）', async () => {
-    settings('sensevoice-small-gguf')
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === 'list_downloaded_models') {
-        return Promise.resolve([{ id: 'sensevoice-small-gguf', complete: true }])
-      }
-      if (cmd === 'preload_local_model') return Promise.reject(new Error('vulkan boom'))
-      return Promise.resolve('')
-    })
-
-    const provider = new LocalProvider()
-    await provider.connect({})
-    expect(provider.isReady()).toBe(true)
-  })
-
-  it('connect() fires early preload without blocking readiness on a slow cold reload', async () => {
-    settings('sensevoice-small-gguf')
-    let resolvePreload!: (v: string) => void
-    const pendingPreload = new Promise<string>((resolve) => { resolvePreload = resolve })
-    invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === 'list_downloaded_models') {
-        return Promise.resolve([{ id: 'sensevoice-small-gguf', complete: true }])
-      }
-      if (cmd === 'preload_local_model') return pendingPreload
-      return Promise.resolve('')
-    })
-
-    const provider = new LocalProvider()
-    // Must resolve before preload_local_model finishes so cold reload overlaps with mic capture.
-    await provider.connect({})
-    expect(provider.isReady()).toBe(true)
-    expect(invokeMock).toHaveBeenCalledWith('preload_local_model', expect.objectContaining({
-      modelId: 'sensevoice-small-gguf',
-    }))
-    resolvePreload('ok')
   })
 })
