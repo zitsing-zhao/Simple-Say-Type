@@ -70,6 +70,7 @@ pub enum Report {
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Begin(bool),
+    Open,
     End,
     Stop(bool, bool),
     Insert,
@@ -99,7 +100,6 @@ pub struct State {
     last_toggle: Option<u64>,
     pending: Option<Press>,
     ptt: bool,
-    modifier: bool,
     edit: bool,
     pending_stop: bool,
     tap: Option<bool>,
@@ -148,7 +148,9 @@ impl Levels {
                 self.silent = 0;
                 self.speech = true;
                 self.cancel_at = None;
-                screen.warning = None;
+                if screen.remaining_sec.is_none() {
+                    screen.warning = None;
+                }
             }
         } else {
             self.silent += n;
@@ -231,8 +233,6 @@ impl State {
             edit,
             pending: press,
             ptt: press.is_none(),
-            modifier: press
-                .is_none_or(|p| p.chord || matches!(p.vk,0x10..=0x12|0x5b|0x5c|0xa0..=0xa5)),
             last_toggle: self.last_toggle,
             next: Some(now + 18000),
             ..Default::default()
@@ -261,7 +261,7 @@ impl State {
                 self.phase = Phase::Draining;
                 self.next = Some(now + 7000);
                 vec![
-                    Action::Stop(!self.quiet, self.modifier),
+                    Action::Stop(!self.quiet, self.ptt),
                     Action::Show(View::Thinking {
                         label: "Finishing…".into(),
                         ai: false,
@@ -393,8 +393,9 @@ impl State {
                 self.sound = sound;
                 if !captions {
                     self.listening.caption = None;
-                    return vec![self.waiting()];
+                    return vec![self.waiting(), Action::Open];
                 }
+                return vec![Action::Open];
             }
             (Opening, Opened(mic)) => {
                 self.listening.mic_hint = (!mic.is_empty()).then_some(mic);
@@ -418,6 +419,9 @@ impl State {
                 self.heard = true;
                 self.quiet = quiet;
                 let changed = self.levels.push(samples, rms, now, &mut self.listening);
+                if let Some(t) = self.levels.cancel_at {
+                    self.next = self.next.map(|next| next.min(t));
+                }
                 if self.phase != Opening {
                     let mut a = if self.phase == Waiting {
                         self.listen(now)
@@ -508,7 +512,8 @@ pub fn step(s: &mut State, event: Event, now: u64) -> Vec<Action> {
                 if sec >= 240 {
                     s.listening.warning = Some((Tone::Warn, "Max 5 min".into()));
                 }
-                s.next = Some(s.started + (sec + 1) * 1000);
+                let next = s.started + (sec + 1) * 1000;
+                s.next = Some(next.min(s.levels.cancel_at.unwrap_or(next)));
                 vec![s.listening()]
             }
             Phase::Card => {
@@ -571,7 +576,7 @@ mod tests {
         assert_eq!(s.phase, Phase::Idle);
         let mut s = start();
         step(&mut s, Event::Key(up(300)), 300);
-        assert!(report(&mut s, Report::Opened("mic".into())).contains(&Action::Stop(true, true)));
+        assert!(report(&mut s, Report::Opened("mic".into())).contains(&Action::Stop(true, false)));
         assert!(report(&mut s, Report::Drained(7999)).contains(&Action::End));
         let mut s = start();
         step(&mut s, Event::Key(Key::Interrupted(1000)), 1000);
@@ -648,6 +653,38 @@ mod tests {
             }
             assert_eq!(s.phase, Phase::Opening);
         }
+    }
+
+    #[test]
+    fn failed_edit_and_unconfirmed_paste_keep_only_the_current_card() {
+        let mut s = State {
+            phase: Phase::Processing,
+            id: 5,
+            ..Default::default()
+        };
+        report(&mut s, Report::Final("spoken".into()));
+        let card = report(&mut s, Report::Held("selection changed", None));
+        assert!(card.contains(&Action::End));
+        assert!(report(&mut s, Report::Checked).is_empty());
+        assert!(report(&mut s, Report::Allow).is_empty());
+        assert_eq!(
+            report(&mut s, Report::Copy),
+            vec![Action::Copy("spoken".into())]
+        );
+        assert!(report(&mut s, Report::Copy).is_empty());
+        report(&mut s, Report::CardDone(true));
+        assert_eq!(s.next, None);
+
+        s.phase = Phase::Inserting;
+        s.text = "result".into();
+        report(&mut s, Report::Held("unconfirmed", Some("editor".into())));
+        assert_eq!(
+            report(&mut s, Report::Allow),
+            vec![Action::Allow("editor".into())]
+        );
+        step(&mut s, Event::Key(DOWN), 2000);
+        assert!(step(&mut s, Event::Report(5, Report::CardDone(true)), 2100).is_empty());
+        assert_eq!(s.phase, Phase::Opening);
     }
 
     #[derive(Default)]

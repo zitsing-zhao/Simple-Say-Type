@@ -13,9 +13,6 @@ mod tone;
 
 use crate::{commands::paste, keyboard};
 use overlay_api::{Overlay, OverlayEvent, RunId, View};
-pub fn eligibility(db: &crate::storage::Storage) -> Result<(), &'static str> {
-    settings::eligibility(db)
-}
 pub use state::Key;
 use state::{step, Action, Event, Report, State};
 use std::{
@@ -24,6 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
+
+pub fn eligibility(db: &crate::storage::Storage) -> Result<(), &'static str> {
+    settings::eligibility(db)
+}
 
 #[derive(Clone)]
 pub struct RecorderHandle {
@@ -120,6 +121,16 @@ impl Owner {
                     .unwrap_or(Event::Timer),
             };
             let quit = matches!(event, Event::Shutdown);
+            let event = if !quit
+                && self
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.lease.live())
+            {
+                Event::Report(s.id, Report::Failed(state::LOST))
+            } else {
+                event
+            };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 for action in step(&mut s, event, now()) {
                     self.perform(s.id, action);
@@ -157,6 +168,11 @@ impl Owner {
                     failed();
                 }
             }
+            Action::Open => {
+                if !self.send(session::Command::Open) {
+                    failed();
+                }
+            }
             Action::Stop(tail, modifier) => {
                 if !self.send(session::Command::Stop { tail, modifier }) {
                     failed();
@@ -184,7 +200,10 @@ impl Owner {
                 Report::CardDone(paste::copy_text(text).is_ok())
             }),
             Action::Allow(process) => self.card_task(id, move |app| {
-                Report::CardDone(paste::add_direct_insert_app(process, app.state()).is_ok())
+                Report::CardDone(
+                    paste::allow_direct_insert(process, &app.state::<crate::storage::Storage>())
+                        .is_ok(),
+                )
             }),
             Action::Rescue(text) => self.card_task(id, move |_| {
                 use windows::{

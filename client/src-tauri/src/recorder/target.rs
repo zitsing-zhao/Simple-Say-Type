@@ -75,6 +75,7 @@ fn same_selection(ctx: &AppContext, now: &AppContext, rules: &impl TextRules) ->
     now.hwnd == ctx.hwnd
         && now.pid == ctx.pid
         && now.focus_hwnd == ctx.focus_hwnd
+        && (ctx.element_id.is_empty() || ctx.element_id == now.element_id)
         && !now.is_password
         && now
             .text_context_diag

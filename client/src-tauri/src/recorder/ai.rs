@@ -7,10 +7,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
+    sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -62,6 +59,7 @@ fn cap(db: &Storage, profile: &AiProviderConfig) -> u32 {
         .unwrap_or(0.) as u32
 }
 
+#[derive(Clone)]
 pub(super) struct Profile {
     config: AiProviderConfig,
     cap: u32,
@@ -111,7 +109,7 @@ impl Profile {
     pub fn call(
         &self,
         app: &AppHandle,
-        cancelled: &AtomicBool,
+        lease: &Arc<super::session::Lease>,
         text: String,
         prompt: String,
         selected: Option<&str>,
@@ -123,7 +121,36 @@ impl Profile {
                 .min(45000),
         };
         let until = now() + ms;
-        if !self.ready() {
+        // Bound synchronous credential/ledger work too. A delayed worker
+        // checks the original deadline and lease again before each attempt.
+        let (tx, rx) = mpsc::channel();
+        let lease = lease.clone();
+        let profile = self.clone();
+        let app = app.clone();
+        let selection = selected.map(str::to_owned);
+        std::thread::Builder::new()
+            .name("recording-polish".into())
+            .spawn(move || {
+                let answer =
+                    profile.attempt(&app, &lease, until, text, prompt, selection.as_deref());
+                let _ = tx.send(answer);
+            })
+            .ok()?;
+        rx.recv_timeout(Duration::from_millis(until.saturating_sub(now())))
+            .ok()
+            .flatten()
+    }
+
+    fn attempt(
+        &self,
+        app: &AppHandle,
+        lease: &super::session::Lease,
+        until: u64,
+        text: String,
+        prompt: String,
+        selected: Option<&str>,
+    ) -> Option<String> {
+        if !lease.live() || !self.ready() {
             return None;
         }
         let req = CloudPolishRequest {
@@ -138,7 +165,7 @@ impl Profile {
             quota_deadline_ms: None,
             backup_cap_cents: None,
         };
-        let live = || !cancelled.load(Ordering::Acquire) && now() < until;
+        let live = || lease.live() && now() < until;
         let send = |req| {
             tauri::async_runtime::block_on(async {
                 let left = until.saturating_sub(now());

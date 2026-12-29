@@ -111,3 +111,41 @@ impl Settings {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fallback_reasons_and_device_identity() {
+        let db = Storage::new(":memory:".into()).unwrap();
+        assert_eq!(eligibility(&db), Ok(()));
+        db.set("audioRetentionEnabled", &true.into()).unwrap();
+        assert_eq!(eligibility(&db), Ok(()));
+        db.set("historyEnabled", &true.into()).unwrap();
+        assert_eq!(eligibility(&db), Err("audio_retention"));
+        db.set("audioRetentionEnabled", &false.into()).unwrap();
+        assert_eq!(eligibility(&db), Err("history"));
+        db.set("historyEnabled", &false.into()).unwrap();
+        for (key, value, reason) in [
+            ("workMode", Value::from("server"), "work_mode"),
+            ("selectedMic", "browser-id".into(), "browser_mic"),
+            ("shortcutTranslate", "F4".into(), "translate"),
+            ("shortcutAsk", "F6".into(), "ask"),
+            ("contextAwareWritingEnabled", true.into(), "context_aware"),
+            (
+                "muteSystemAudioWhileRecording",
+                true.into(),
+                "mute_system_audio",
+            ),
+        ] {
+            let original = db.get(key, None);
+            db.set(key, &value).unwrap();
+            assert_eq!(eligibility(&db), Err(reason));
+            db.set(key, &original).unwrap();
+        }
+        let id = "{0.0.1.00000000}.{01234567-89ab-cdef-0123-456789abcdef}";
+        db.set("selectedMic", &id.into()).unwrap();
+        assert_eq!(eligibility(&db), Ok(()));
+        assert_eq!(microphone(&db).unwrap().as_deref(), Some(id));
+    }
+}

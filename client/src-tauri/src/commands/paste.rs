@@ -251,11 +251,15 @@ fn save_direct_insert_apps(storage: &Storage, apps: Vec<String>) -> Result<Vec<S
 }
 
 /// 复制卡片上点「以后直接写入」：把这个程序加进名单。以后判据在它那里落空时也直接插字。
+pub(crate) fn allow_direct_insert(process: String, storage: &Storage) -> Result<Vec<String>, String> {
+    let mut apps = read_direct_insert_apps(storage);
+    apps.push(process);
+    save_direct_insert_apps(storage, apps)
+}
+
 #[tauri::command]
 pub fn add_direct_insert_app(process: String, storage: State<Storage>) -> Result<Vec<String>, String> {
-    let mut apps = read_direct_insert_apps(&storage);
-    apps.push(process.clone());
-    let saved = save_direct_insert_apps(&storage, apps)?;
+    let saved = allow_direct_insert(process.clone(), &storage)?;
     write_log_line(&format!(
         "[inject] direct-insert app added process={} count={}",
         process.trim().to_lowercase(),

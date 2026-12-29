@@ -25,18 +25,43 @@ use std::{
 };
 use tauri::{AppHandle, Manager};
 
+// The difference between elapsed boot time and awake time advances on
+// suspend. Check on existing messages and before side effects, never poll.
+fn slept_ms() -> u64 {
+    use windows::Win32::System::{
+        SystemInformation::GetTickCount64, WindowsProgramming::QueryUnbiasedInterruptTime,
+    };
+    let mut awake = 0;
+    unsafe {
+        if !QueryUnbiasedInterruptTime(&mut awake).as_bool() {
+            return 0;
+        }
+        GetTickCount64().saturating_sub(awake / 10000)
+    }
+}
+
+pub(super) struct Lease {
+    cancelled: AtomicBool,
+    slept: u64,
+}
+impl Lease {
+    pub fn live(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire) && slept_ms().abs_diff(self.slept) < 500
+    }
+}
 pub enum Command {
+    Open,
     Stop { tail: bool, modifier: bool },
     Insert,
 }
 
 pub struct Control {
     pub tx: mpsc::Sender<Command>,
-    cancelled: Arc<AtomicBool>,
+    pub lease: Arc<Lease>,
 }
 impl Drop for Control {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
+        self.lease.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -86,14 +111,17 @@ pub fn spawn(
     let (tx, rx) = mpsc::channel();
     let control = Control {
         tx,
-        cancelled: Arc::default(),
+        lease: Arc::new(Lease {
+            cancelled: AtomicBool::new(false),
+            slept: slept_ms(),
+        }),
     };
-    let cancelled = control.cancelled.clone();
+    let lease = control.lease.clone();
     thread::Builder::new()
         .name("recording-session".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                record(app, edit, &rx, &cancelled, &out, &NativeRules)
+                record(app, edit, &rx, &lease, &out, &NativeRules)
             }))
             .unwrap_or(Err("Recording failed. Please try again."));
             if let Err(msg) = result {
@@ -108,21 +136,37 @@ fn record(
     app: AppHandle,
     edit: bool,
     commands: &mpsc::Receiver<Command>,
-    cancelled: &AtomicBool,
+    lease: &Arc<Lease>,
     out: &Reporter,
     rules: &impl TextRules,
 ) -> Result<(), &'static str> {
-    let live = || !cancelled.load(Ordering::Acquire);
+    let live = || lease.live();
     let db = app.state::<Storage>();
+    if !live() {
+        return Ok(());
+    }
     let ticket = gguf_asr::supersede_preloads();
     let engine = Engine::read(&db);
     // Speculative only. The stream decoder also preloads on its own thread,
     // accumulating PCM in Shared even if the cache was unloaded during idle.
+    let preload = out.clone();
     let _ = thread::Builder::new()
         .name("recording-preload".into())
         .spawn(move || {
-            let _ =
-                gguf_asr::preload_if_current(ticket, &engine.id, &engine.accelerator, &engine.gpu);
+            if crate::models::downloader::is_valid_model_id(&engine.id) {
+                if std::panic::catch_unwind(|| {
+                    gguf_asr::preload_if_current(
+                        ticket,
+                        &engine.id,
+                        &engine.accelerator,
+                        &engine.gpu,
+                    )
+                })
+                .is_err()
+                {
+                    preload.send(Report::Failed("Speech model unavailable. Check Settings."));
+                }
+            }
         });
     let mut ctx = target::initial(edit, rules)?;
     if !live() {
@@ -138,6 +182,15 @@ fn record(
         duration: flag(&db, "overlayShowDuration", true),
         sound: flag(&db, "readySoundEnabled", true),
     });
+    if !matches!(commands.recv(), Ok(Command::Open)) {
+        return Ok(());
+    }
+    if !crate::models::registry::list_downloaded_models()
+        .iter()
+        .any(|m| m.complete && m.id == s.engine.id)
+    {
+        return Err("Speech model unavailable. Check Settings.");
+    }
     let lock = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     if !live() {
         return Ok(());
@@ -188,7 +241,11 @@ fn record(
     let _ = thread::Builder::new()
         .name("recording-mute".into())
         .spawn(move || {
-            let state = audio_mute::get_mic_mute_state(label);
+            let Ok(state) = std::panic::catch_unwind(|| audio_mute::get_mic_mute_state(label))
+            else {
+                mute.send(Report::Failed(LOST));
+                return;
+            };
             if state.matched && state.muted {
                 mute.send(Report::Muted);
             }
@@ -231,7 +288,7 @@ fn record(
         out.send(Report::Polishing);
         s.profile.call(
             &app,
-            cancelled,
+            lease,
             request.user_content,
             request.system_prompt,
             ctx.text_context.as_ref().map(|t| t.selected_text.as_str()),
