@@ -27,6 +27,19 @@ pub struct ExpectedPasteTarget {
     pub window_class: Option<String>,
 }
 
+/// Native recorder has checked editability, focus and (for edits) the selection.
+/// Never acquire a new target or update a WebView overlay on failure.
+#[cfg(windows)]
+pub(crate) fn paste_recording(text: &str, target: &AppContext, restore: bool) -> Option<inject::InjectResult> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let hwnd: isize = target.hwnd.parse().ok()?;
+    if hwnd == 0 || unsafe { GetForegroundWindow().0 as isize } != hwnd {
+        return None;
+    }
+    let focus = target.focus_hwnd.parse().unwrap_or(0);
+    Some(inject::inject_text_to_hwnd(text, hwnd, focus, restore))
+}
+
 /// paste_text accepts optional pre-probed hwnd/focusHwnd from the frontend.
 /// When provided, it uses inject_text_to_hwnd which skips re-capturing context
 /// (avoids the stale-foreground-window problem after PTT release).
@@ -238,11 +251,15 @@ fn save_direct_insert_apps(storage: &Storage, apps: Vec<String>) -> Result<Vec<S
 }
 
 /// 复制卡片上点「以后直接写入」：把这个程序加进名单。以后判据在它那里落空时也直接插字。
+pub(crate) fn allow_direct_insert(process: String, storage: &Storage) -> Result<Vec<String>, String> {
+    let mut apps = read_direct_insert_apps(storage);
+    apps.push(process);
+    save_direct_insert_apps(storage, apps)
+}
+
 #[tauri::command]
 pub fn add_direct_insert_app(process: String, storage: State<Storage>) -> Result<Vec<String>, String> {
-    let mut apps = read_direct_insert_apps(&storage);
-    apps.push(process.clone());
-    let saved = save_direct_insert_apps(&storage, apps)?;
+    let saved = allow_direct_insert(process.clone(), &storage)?;
     write_log_line(&format!(
         "[inject] direct-insert app added process={} count={}",
         process.trim().to_lowercase(),

@@ -78,6 +78,10 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
     } else if hf_is_combo {
         if let Err(e) = gs.on_shortcut(hf_key.as_str(), move |app, _shortcut, event| {
             if event.state == ShortcutState::Pressed {
+                #[cfg(windows)]
+                if crate::recorder::dispatch_toggle(app, "toggle-hands-free") {
+                    return;
+                }
                 let _ = app.emit(
                     "toggle-hands-free",
                     serde_json::json!({ "source": "globalShortcut" }),
@@ -136,6 +140,10 @@ pub fn register_all_global_shortcuts(app: &AppHandle, storage: &Storage) {
         let accel_for_log = accel.clone();
         if let Err(e) = gs.on_shortcut(accel.as_str(), move |app, _shortcut, state| {
             if state.state == ShortcutState::Pressed {
+                #[cfg(windows)]
+                if crate::recorder::dispatch_toggle(app, event) {
+                    return;
+                }
                 let _ = app.emit(event, serde_json::json!({ "source": "globalShortcut" }));
             }
         }) {

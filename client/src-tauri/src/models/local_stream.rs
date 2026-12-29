@@ -636,9 +636,15 @@ impl Progress {
     }
 }
 
+enum CaptionSink {
+    Page(AppHandle),
+    #[cfg(windows)]
+    Recorder(Box<dyn Fn(String) + Send>),
+}
+
 fn worker_loop(
     id: u64,
-    app: Option<AppHandle>,
+    app: Option<CaptionSink>,
     shared: Arc<Shared>,
     cancel: CancelToken,
     decoder: impl Decoder,
@@ -683,7 +689,7 @@ impl StreamStats {
 
 fn worker_loop_with_stats(
     id: u64,
-    app: Option<AppHandle>,
+    app: Option<CaptionSink>,
     shared: Arc<Shared>,
     cancel: CancelToken,
     mut decoder: impl Decoder,
@@ -780,7 +786,11 @@ fn worker_loop_with_stats(
                     );
                 }
                 if let Some(app) = &app {
-                    let _ = app.emit(PARTIAL_EVENT, PartialPayload { session_id: id, text });
+                    match app {
+                        CaptionSink::Page(app) => { let _ = app.emit(PARTIAL_EVENT, PartialPayload { session_id: id, text }); }
+                        #[cfg(windows)]
+                        CaptionSink::Recorder(callback) => callback(text),
+                    }
                 }
             }
             Ok(None) => {}
@@ -901,6 +911,20 @@ pub async fn local_stream_open(
     gpu_device: Option<String>,
 ) -> Result<u64, String> {
     // model_id 会拼进路径，开线程前先挡掉非法值
+    open(CaptionSink::Page(app), model_id, language, accelerator, gpu_device)
+}
+
+#[cfg(windows)]
+pub(crate) fn open_recorder(
+    model_id: String, language: String, accelerator: String, gpu_device: String,
+    caption: impl Fn(String) + Send + 'static,
+) -> Result<u64, String> {
+    open(CaptionSink::Recorder(Box::new(caption)), model_id, Some(language), Some(accelerator), Some(gpu_device))
+}
+
+fn open(
+    app: CaptionSink, model_id: String, language: Option<String>, accelerator: Option<String>, gpu_device: Option<String>,
+) -> Result<u64, String> {
     crate::models::downloader::checked_model_dir(&model_id)?;
     let args = EngineArgs {
         model_id,

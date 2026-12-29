@@ -74,6 +74,11 @@ Allowed hooks: `keyboard/mod.rs` dispatcher (send to the owner instead of emitti
 `commands/native_capture/` (a Rust sink next to the page channel), `models/local_stream.rs` (a caption
 callback next to the event), `commands/paste.rs` (call without a page).
 
+Microphone: native mode stores its choice in `runtime.nativeMic` (a WASAPI ID, `""` = system default),
+filled in when the switch is turned on. `selectedMic` keeps the browser ID, so going back changes nothing.
+Until `runtime.nativeMic` is set, a specific `selectedMic` means classic. A virtual default is skipped as in
+`micRouting.ts`; a chosen microphone that is missing is an error, never replaced.
+
 ## Overlay
 
 - Layered, non-activating, topmost tool window on its own thread. Click-through except for `Card`.

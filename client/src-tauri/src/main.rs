@@ -703,6 +703,14 @@ fn main() {
     let context_detector = ContextDetector::new();
 
     let mode = runtime::Mode::resolve(cfg!(windows), storage.get("runtime.nativeEnabled", None).as_bool());
+    #[cfg(windows)]
+    let mode = match recorder::eligibility(&storage) {
+        Err(reason) if mode == runtime::Mode::Native => {
+            commands::system::write_log_line(&format!("[runtime] classic recorder used: {reason}"));
+            runtime::Mode::Classic
+        }
+        _ => mode,
+    };
     let native = mode == runtime::Mode::Native;
     let mut context = tauri::generate_context!();
     if native {
@@ -771,6 +779,18 @@ fn main() {
                 );
                 log::error!("WebView2 configuration invariant failed: {message}");
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, message).into());
+            }
+
+            // Before the hook: the dispatcher hands keys to the recorder only if it is registered.
+            #[cfg(windows)]
+            if native {
+                let events = app.handle().clone();
+                let overlay = overlay_native::create(move |event| {
+                    if let Some(recorder) = events.try_state::<recorder::RecorderHandle>() {
+                        recorder.overlay_event(event);
+                    }
+                });
+                app.manage(recorder::start(app.handle().clone(), overlay));
             }
 
             let hook: tauri::State<KeyboardHookManager> = app.state();
@@ -868,6 +888,9 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             runtime::runtime_mode,
+            runtime::runtime_status,
+            #[cfg(windows)]
+            recorder::ai::recorder_quota_warning,
             // Store
             commands::storage::store_get,
             commands::storage::store_set,
@@ -1056,6 +1079,12 @@ fn main() {
             if let tauri::RunEvent::ExitRequested { code, ref api, .. } = _event {
                 if mode.prevent_exit(code) {
                     api.prevent_exit();
+                }
+            }
+            #[cfg(windows)]
+            if let tauri::RunEvent::Exit = _event {
+                if let Some(recorder) = _app_handle.try_state::<recorder::RecorderHandle>() {
+                    recorder.shutdown();
                 }
             }
             // macOS：主窗藏起来后点 Dock 图标，系统发 Reopen，此时把主窗显示出来。
