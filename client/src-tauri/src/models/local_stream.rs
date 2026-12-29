@@ -10,7 +10,8 @@
 // - 机器跑不动整块时只切**预览**：上一次识别超过 TENTATIVE_BUDGET，并且未定稿部分已经有
 //   SOFT_COMMIT_MIN_SEC，就在最后一个停顿处切一刀，之后每轮只重跑最后一句（见 `Progress`）。
 //   SenseVoice 在核显上识别 10 s 要 561 ms、20 s 要 1146 ms，Qwen3-ASR 1.7B 20 s 要 4 s
-//   （2026-12 实测），不切的话字幕要隔好几秒才动一下。快的机器不触发，行为不变。
+//   （2026-12 实测），不切的话字幕要隔好几秒才动一下。SenseVoice 还会提前利用短停顿，
+//   让后续字幕少重跑前面的音频，不延长两轮之间的等待时间。
 //   预览的切口常落在句中的犹豫处，切口两边会多出句号、个别字认错，所以终稿不用它：
 //   终稿始终按 STREAM_CHUNK_SEC 切，用户停顿时补一次整块识别，松键时直接复用。
 // - 每次识别完歇这一轮耗时的一半（不少于 MIN_INTERVAL），推理最多占约三分之二的时间：
@@ -61,6 +62,8 @@ const FIRST_PARTIAL_CONFIRM_VOICED_MS: usize = 600;
 /// 一次预览识别的耗时预算。超过它说明未定稿部分对这台机器来说太长了，到停顿处就切预览。
 /// 加上识别完歇的那一会儿，说出的话大约一秒内上屏。
 const TENTATIVE_BUDGET: Duration = Duration::from_millis(500);
+/// SenseVoice 上一轮尾句识别已用掉最短休息时间的六成时就尝试缩短预览。
+const EARLY_CUT_BUDGET: Duration = Duration::from_millis(180);
 /// 未定稿部分短于这个长度时不切预览：短口述的字幕始终是整块识别的结果，
 /// 和终稿一致，松键时不会跳一下。
 const SOFT_COMMIT_MIN_SEC: usize = 6;
@@ -135,6 +138,10 @@ trait Decoder {
         true
     }
 
+    fn early_preview_cuts(&self) -> bool {
+        false
+    }
+
     /// 给要进终稿的文字补标点（可能再识别一次），见 `gguf_asr::restore_punctuation`。
     fn finalize(&mut self, _samples: &[f32], text: String, _cancel: Option<&CancelToken>) -> Result<String, String> {
         Ok(text)
@@ -186,6 +193,10 @@ impl Decoder for EngineDecoder {
         matches!(self.args.language.as_str(), "" | "auto")
     }
 
+    fn early_preview_cuts(&self) -> bool {
+        self.args.model_id == "sensevoice-small-gguf"
+    }
+
     fn finalize(&mut self, samples: &[f32], text: String, cancel: Option<&CancelToken>) -> Result<String, String> {
         let a = &self.args;
         gguf_asr::restore_punctuation(
@@ -210,7 +221,7 @@ impl Decoder for EngineDecoder {
 /// 两套切块，各管一件事：
 /// - **终稿**按 STREAM_CHUNK_SEC 切（和整段识别同一套），`committed_*` 只记这套。
 ///   松键后的最终结果只由它决定，所以开不开实时字幕、机器快不快，终稿都一样准。
-/// - **预览**只管字幕刷新得勤。机器跑不动整块时（上一次识别超过 TENTATIVE_BUDGET），
+/// - **预览**只管字幕刷新得勤。上一次尾句识别超过预览预算时，
 ///   在未定稿块里的停顿处再切一刀，切出去的部分识别一次就不再重跑（`preview_*`），
 ///   之后每轮只重跑最后一句。预览的切口可能落在句中的犹豫处，切口两边会多出句号、
 ///   个别字认错（2026-12 用真实录音对比过），所以它只上屏，不进终稿。
@@ -247,8 +258,8 @@ struct Progress {
     /// 成功的 decode 输入总量（含重复区间和收尾，不含 finalize 内部补标点）。
     decoded_samples: u64,
     cache_hits: u32,
-    /// 上一次预览识别超过了预算：下一轮到停顿处就切预览。
-    over_budget: bool,
+    /// 上一次尾句实际识别耗时。缓存命中不改写这个值。
+    last_tail_cost: Option<Duration>,
     /// 预览切了几刀、停顿时补了几次整块识别。收尾日志里看它们有没有生效。
     preview_cuts: u32,
     consolidations: u32,
@@ -418,6 +429,66 @@ impl Progress {
             })
     }
 
+    /// VAD 两侧的 450 ms 留白会盖住短停顿。只给字幕找一个安静的切点，
+    /// 不丢弃任何采样，不改 VAD、终稿边界或缓存键。连续说话找不到就保留整段。
+    fn quiet_cut(&self, start: usize, speech_start: usize, samples: &[f32]) -> Option<usize> {
+        const FRAME: usize = SR / 25; // 40 ms
+        const HALF: usize = 2 * FRAME;
+        // 上次停顿补过整块后，start 可能在很长的静音之前，不能把静音单独送去识别。
+        let min = speech_start.saturating_sub(start) + SOFT_COMMIT_MIN_PREFIX_SEC * SR;
+        let max = samples.len().checked_sub(SR / 2)?; // 切完至少留半秒上下文
+        if max < min {
+            return None;
+        }
+        let level = |s: &[f32]| s.iter().map(|x| x.abs()).sum::<f32>() / s.len() as f32;
+        let threshold = (level(samples) / 8.0).min(0.003);
+        let quiet = |i: usize| {
+            samples[i - HALF..i + HALF].chunks_exact(FRAME).all(|s| level(s) < threshold)
+        };
+        // 已识别过的精确前缀优先，切口前后各 80 ms 都要安静。
+        for (r, out) in self.cache.iter().rev() {
+            if r.start == start && !out.text.trim().is_empty() {
+                let i = r.end - start;
+                if (min..=max).contains(&i) && quiet(i) {
+                    return Some(r.end);
+                }
+            }
+        }
+        (min..=max).rev().step_by(FRAME).find(|&i| quiet(i)).map(|i| start + i)
+    }
+
+    fn preview_cut(
+        &self,
+        open: &Range<usize>,
+        segments: &[Range<usize>],
+        base: usize,
+        region: &[f32],
+        early: bool,
+    ) -> Option<(usize, usize)> {
+        let cost = self.last_tail_cost?;
+        let span = self.preview_at..open.end;
+        let early = early
+            && self.budget_override.is_none()
+            && !self.last_emitted.is_empty()
+            && open.end == base + region.len()
+            && open.len() >= SOFT_COMMIT_MIN_SEC * SR
+            && cost >= EARLY_CUT_BUDGET;
+        let over_budget = cost >= self.budget_override.unwrap_or(TENTATIVE_BUDGET)
+            && span.len() >= SOFT_COMMIT_MIN_SEC * SR;
+        if !early && !over_budget {
+            return None;
+        }
+        // 已经切过的长口述可以继续缩短尾句，仍须保留至少三秒的前缀。
+        Self::soft_cut(&span, segments).or_else(|| {
+            if !early {
+                return None;
+            }
+            let samples = &region[span.start - base..span.end - base];
+            let i = self.quiet_cut(span.start, segments.last()?.start, samples)?;
+            Some((i, i))
+        })
+    }
+
     /// 录音中的一轮：定稿除最后一块以外的块，再更新最后一块的预览。
     /// `region` 必须从 `self.committed_at` 开始。返回要上屏的文字；None = 没有新结果。
     fn tick<D: Decoder>(
@@ -458,11 +529,11 @@ impl Progress {
         }
 
         // 跑不动整块：在停顿处切预览，切出去的部分之后不再重跑
-        if self.over_budget && open.end - self.preview_at >= SOFT_COMMIT_MIN_SEC * SR {
-            let span = self.preview_at..open.end;
-            if let Some((end, next)) = Self::soft_cut(&span, &segments) {
-                // 多半刚在停顿时识别过（那时它就是尾句），直接复用
-                let out = self.decode_preview(decoder, base, region, span.start..end, cancel, gate)?;
+        let early = decoder.early_preview_cuts();
+        if let Some((end, next)) = self.preview_cut(&open, &segments, base, region, early) {
+            // 多半刚在停顿时识别过（那时它就是尾句），直接复用
+            let out = self.decode_preview(decoder, base, region, self.preview_at..end, cancel, gate)?;
+            if !early || !out.text.trim().is_empty() {
                 gguf_asr::append_segment_text(&mut self.preview_text, &out.text);
                 self.preview_at = next;
                 self.preview_cuts += 1;
@@ -483,8 +554,7 @@ impl Progress {
         };
         let decoded_now = self.decodes != decodes_before;
         if decoded_now {
-            let budget = self.budget_override.unwrap_or(TENTATIVE_BUDGET);
-            self.over_budget = t0.elapsed() >= budget;
+            self.last_tail_cost = Some(t0.elapsed());
         }
 
         let mut shown = self.preview_text.clone();
@@ -990,9 +1060,14 @@ mod tests {
     #[derive(Default)]
     struct FakeDecoder {
         calls: Vec<usize>,
+        early: bool,
     }
 
     impl Decoder for FakeDecoder {
+        fn early_preview_cuts(&self) -> bool {
+            self.early
+        }
+
         fn decode(&mut self, samples: &[f32], _cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
             self.calls.push(samples.len());
             Ok(DecodeOutput {
@@ -1129,6 +1204,102 @@ mod tests {
         let text = finish(&mut p, &mut d, &audio);
         assert!(text.starts_with(&committed));
         assert!(text.len() > committed.len());
+    }
+
+    #[test]
+    fn early_cut_requires_cost_and_a_pause_and_prefers_an_exact_cached_prefix() {
+        let base = 17 * SR;
+        let start = base + SR;
+        let open = start..start + 8 * SR;
+        let segments = [open.clone()];
+        let mut region = vec![0.1; open.end - base];
+        let mut p = Progress {
+            preview_at: start,
+            last_tail_cost: Some(EARLY_CUT_BUDGET),
+            last_emitted: "previous".into(),
+            ..Default::default()
+        };
+        let cut = |p: &Progress, audio: &[f32]| p.preview_cut(&open, &segments, base, audio, true);
+        assert_eq!(cut(&p, &region), None, "continuous speech");
+        region[5 * SR..5 * SR + SR / 10].fill(0.0);
+        assert_eq!(cut(&p, &region), None, "100 ms dip");
+        region[5 * SR - SR / 5..5 * SR + SR / 5].fill(0.0);
+        let (end, next) = cut(&p, &region).unwrap();
+        assert_eq!(end, next, "a quiet cut must not discard any audio");
+        assert!(end > start + 4 * SR && end < start + 4 * SR + SR / 5);
+
+        let cached = start + 4 * SR;
+        let mut d = FakeDecoder::default();
+        p.decode_chunk(&mut d, base, &region, start..cached, None).unwrap();
+        assert_eq!(cut(&p, &region), Some((cached, cached)));
+        assert_eq!(p.preview_cut(&open, &segments, base, &region, false), None);
+        let short = start..start + 5 * SR;
+        assert_eq!(p.preview_cut(&short, &[short.clone()], base, &region[..6 * SR], true), None);
+        let separated = [start..cached, cached + SR..open.end];
+        assert_eq!(p.preview_cut(&open, &separated, base, &region, true), Some((cached, cached + SR)));
+        let resumed = [start + 6 * SR..open.end];
+        assert_eq!(p.preview_cut(&open, &resumed, base, &region, true), None);
+        p.last_tail_cost = Some(EARLY_CUT_BUDGET - Duration::from_millis(1));
+        assert_eq!(cut(&p, &region), None);
+        p.last_tail_cost = Some(EARLY_CUT_BUDGET);
+        p.last_emitted.clear();
+        assert_eq!(cut(&p, &region), None, "first caption");
+        p.last_emitted = "previous".into();
+        region.push(0.0);
+        assert_eq!(cut(&p, &region), None, "closed speech");
+    }
+
+    #[test]
+    fn early_previews_reduce_replayed_audio_and_preserve_final_chunks() {
+        let audio = speech_with_pauses(30);
+        let run = |early| {
+            let mut p = Progress::default();
+            let mut d = FakeDecoder { early, ..Default::default() };
+            let mut captions = 0;
+            for end in (SR..audio.len()).step_by(SR / 2) {
+                // 固定解码耗时，不睡眠、不依赖机器速度。
+                p.last_tail_cost = Some(EARLY_CUT_BUDGET);
+                if tick(&mut p, &mut d, &audio[..end]).is_some() {
+                    captions += 1;
+                }
+            }
+            for _ in 0..2 {
+                p.last_tail_cost = Some(EARLY_CUT_BUDGET);
+                tick(&mut p, &mut d, &audio);
+            }
+            let before = p.decodes;
+            let text = finish(&mut p, &mut d, &audio);
+            assert_eq!(p.decodes, before, "reuse the whole chunk after a pause");
+            assert_eq!(p.decoded_samples, d.calls.iter().map(|&n| n as u64).sum::<u64>());
+            (text, p.committed_at, p.preview_cuts, p.decoded_samples, captions)
+        };
+        let (plain, boundary, cuts, work, captions) = run(false);
+        let (candidate, at, early_cuts, reduced, updates) = run(true);
+        assert_eq!(cuts, 0);
+        assert!(early_cuts > 0 && reduced < work, "{early_cuts} cuts, {reduced} vs {work}");
+        assert_eq!((candidate, at), (plain, boundary));
+        assert!(updates >= captions, "caption changes: {updates} vs {captions}");
+    }
+
+    #[test]
+    fn stopping_before_an_early_cut_leaves_the_final_pass_intact() {
+        let mut audio = speech_with_pauses(8);
+        audio.extend_from_slice(&speech()[..13 * SR / 10]);
+        let mut d = FakeDecoder { early: true, ..Default::default() };
+        let mut p = Progress::default();
+        assert!(tick(&mut p, &mut d, &audio[..13 * SR / 10]).is_some());
+        p.last_tail_cost = Some(EARLY_CUT_BUDGET);
+        let stop = AtomicBool::new(true);
+        let busy = AtomicBool::new(false);
+        let gate = PreviewGate { stop: &stop, busy: &busy };
+        let err = p.tick(&mut d, &audio, &CancelToken::new(), &gate).unwrap_err();
+        assert_eq!(err, gguf_asr::ABORTED);
+        assert!(!busy.load(Ordering::SeqCst));
+        assert_eq!((p.decodes, p.preview_cuts, p.committed_at), (1, 0, 0));
+        assert_eq!(
+            finish(&mut p, &mut d, &audio),
+            finish(&mut Progress::default(), &mut FakeDecoder::default(), &audio)
+        );
     }
 
     /// 跑不动的机器（每次识别都超预算）：预览在停顿处切开、少重跑很多，
