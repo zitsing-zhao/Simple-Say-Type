@@ -2,6 +2,7 @@
 //! before installing shortcuts. Classic never registers one.
 
 pub mod ai;
+pub mod cloud;
 mod mic;
 pub mod overlay_api;
 mod session;

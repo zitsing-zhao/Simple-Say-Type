@@ -22,11 +22,21 @@ fn official_url(provider: &str) -> Option<Option<&'static str>> {
     }
 }
 
+/// The speech key. Not an AI provider: `resolve` refuses it, only the recorder reads it.
+const SPEECH: &str = "qwen_speech";
+
 fn target(provider: &str) -> Result<String, String> {
-    match official_url(provider) {
-        Some(_) => Ok(format!("{}/ai/{provider}", crate::defaults::APP_DIR)),
-        None => Err("Unknown AI provider".into()),
+    if provider == SPEECH || official_url(provider).is_some() {
+        Ok(format!("{}/ai/{provider}", crate::defaults::APP_DIR))
+    } else {
+        Err("Unknown AI provider".into())
     }
+}
+
+/// For `recorder::cloud`, which sends it to one fixed address.
+#[cfg(windows)]
+pub(crate) fn speech_key() -> Option<String> {
+    store::read(&target(SPEECH).ok()?).ok()?
 }
 
 /// Plain http is only acceptable to this PC or the local network.
@@ -133,7 +143,7 @@ fn valid_key(key: &str) -> Result<&str, String> {
 #[tauri::command]
 pub fn secret_has(provider: String) -> Result<bool, String> {
     #[cfg(sst_e2e)]
-    if crate::e2e::enabled() { return Ok(provider == "openai_compat"); }
+    if crate::e2e::enabled() { return Ok(provider == "openai_compat" || provider == SPEECH); }
     Ok(store::read(&target(&provider)?)?.is_some())
 }
 
@@ -239,6 +249,8 @@ mod tests {
     fn unknown_providers_and_bad_keys_are_refused() {
         assert!(target("../other").is_err());
         assert!(resolve(config("evil", "https://example.com")).is_err());
+        assert!(target(SPEECH).is_ok());
+        assert!(resolve(config(SPEECH, "https://example.com")).is_err());
         for bad in ["", "  ", "a b", "key\nheader: x", "密钥"] {
             assert!(valid_key(bad).is_err(), "{bad:?}");
         }

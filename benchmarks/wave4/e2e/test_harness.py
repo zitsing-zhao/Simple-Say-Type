@@ -2,12 +2,14 @@
 import csv
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from isolated import App, Unsafe, refuse_other_apps, verify
-from live import check_result
+from live import check_result, check_speech
 from mock_ai import Reply
+from mock_speech import TEXT
 from run import Clip, Trial, compare, fail, measurements, plan, report
 
 
@@ -85,6 +87,27 @@ class Harness(unittest.TestCase):
         never = Reply("ai-never")
         never.done.set()
         self.assertIsNone(never.answer(req))
+
+
+class Cloud(unittest.TestCase):
+    def test_cloud_runs_are_native_only(self):
+        trials = list(plan("cloud", [Clip("a", Path("unused"), 2)]))
+        self.assertEqual(len(trials), 14)
+        self.assertEqual({t.mode for t in trials}, {"native"})
+
+    def test_only_the_expected_recognizer_passes(self):
+        def failure(case, style, text, calls):
+            row = Trial(case, "native", style, Clip("a", Path("unused"), 2), 1).row()
+            row["mock_calls"] = calls
+            speech = SimpleNamespace(connections=1, audio=64000, finished=1,
+                                     options={"disfluency_removal_enabled": style != "raw"})
+            check_speech(row, text, speech, 2)
+            return row["failure"]
+        self.assertEqual(failure("qwen", "light", TEXT, 0), "")
+        self.assertEqual(failure("qwen", "light", TEXT, 1), "polish_requests")
+        self.assertEqual(failure("qwen", "smart", TEXT, 1), "")
+        self.assertEqual(failure("qwen-silent", "light", "local", 1), "")
+        self.assertEqual(failure("qwen-silent", "light", TEXT, 0), "wrong_recognizer|polish_requests")
 
 
 if __name__ == "__main__":

@@ -213,6 +213,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
       >
         {activeTab === 'dictation' && (
           <DictationTab
+            native={native}
             modelState={modelState}
             onDownloadModel={() => { void downloadModel() }}
             dictateKey={dictateKey}

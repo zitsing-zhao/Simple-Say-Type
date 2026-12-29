@@ -15,13 +15,13 @@ pub(super) static RECORDER: Registry = Registry::new();
 
 pub(crate) fn open_recorder(
     device_uid: Option<String>,
-    stream: u64,
+    feed: Feed,
     listener: impl Fn(super::CaptureEvent) + Send + 'static,
 ) -> Result<NativeCaptureInfo, String> {
     RECORDER.start_recorder(
         Wasapi { target: Target::from_request(device_uid) },
         Box::new(listener),
-        Box::new(move |pcm| crate::models::local_stream::feed_native(stream, pcm)),
+        feed,
         Timing::default(),
     )
 }

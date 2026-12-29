@@ -7,13 +7,20 @@ A small Windows 10/11 dictation app, adapted from [SayIt](https://github.com/cro
 
 Speech is recognised on your own PC with SenseVoice Small, so dictation works offline.
 
+**Cloud speech** is off by default. It sends your voice to Qwen (Alibaba's QwenCloud, in Singapore) instead of recognising it on your PC:
+
+- It needs Low-memory mode and your own QwenCloud key for Singapore. It is a paid service.
+- While you dictate, the audio and your vocabulary words are sent to QwenCloud, which may keep them for a time. Nothing is sent for Edit by voice.
+- Except in Raw, Qwen also removes fillers and repeats. In Light nothing else is sent; in Smart the text then goes to your Polish provider as usual.
+- The app keeps the recording in memory until the text is there. If Qwen fails, is unreachable or takes more than three seconds after you stop, SenseVoice recognises that recording on your PC.
+
 **Polish** is optional and needs your own API key:
 
-- **Raw** inserts the recognised words, with only your own always-on corrections applied. Nothing is sent.
+- **Raw** inserts the recognised words, with only your own always-on corrections applied. No text is sent to an AI provider.
 - **Light** fixes punctuation, fillers and obvious mistakes.
 - **Smart** (the default) also turns spoken phrasing into natural writing in your own voice. It adapts slightly to chat, email, coding or notes.
 
-It works with Groq (the default), OpenAI, OpenRouter, or another OpenAI-compatible address. Each dictation sends the text, the kind of writing (such as "chat") and any vocabulary entries that appear in it. Audio, window titles and surrounding text are never sent. If the answer takes longer than two seconds, fails or looks wrong, the text recognised on your PC is inserted instead. Editing by voice also uses this service: it sends the selected text and your spoken instruction.
+It works with Groq (the default), OpenAI, OpenRouter, or another OpenAI-compatible address. Each dictation sends the text, the kind of writing (such as "chat") and any vocabulary entries that appear in it. This service never gets audio, window titles or surrounding text. If the answer takes longer than two seconds, fails or looks wrong, the text recognised on your PC is inserted instead. Editing by voice also uses this service: it sends the selected text and your spoken instruction.
 
 **Backup for Polish** is off by default. If you turn it on under Polish, requests that Groq turns down because of a usage limit or a server error go to DeepSeek V4.1 Flash through OpenRouter instead. It needs a separate OpenRouter key and may cost money:
 

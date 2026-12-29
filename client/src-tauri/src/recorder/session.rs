@@ -1,6 +1,7 @@
 //! One blocking worker per run. It owns every resource it opens. Dropping its
 //! command sender wakes a blocked receive and unwinds the same guards as Esc.
 use super::{
+    cloud::{self, Cloud},
     mic,
     overlay_api::RunId,
     settings::{flag, Engine, Settings},
@@ -15,6 +16,7 @@ use crate::{
     },
     models::{gguf_asr, local_stream},
     storage::Storage,
+    textproc::PolishStyle,
 };
 use std::{
     sync::{
@@ -79,6 +81,59 @@ impl Drop for Stream {
         local_stream::local_stream_cancel(self.0);
     }
 }
+impl Stream {
+    fn open(e: &Engine, caption: impl Fn(String) + Send + 'static) -> Result<Self, &'static str> {
+        local_stream::open_recorder(
+            e.id.clone(),
+            e.language.clone(),
+            e.accelerator.clone(),
+            e.gpu.clone(),
+            caption,
+        )
+        .map(Self)
+        .map_err(|_| NO_MODEL)
+    }
+    fn finish(self) -> Result<String, &'static str> {
+        tauri::async_runtime::block_on(local_stream::local_stream_finish(self.0))
+            .map(|r| r.text)
+            .map_err(|_| "Speech recognition failed. Please try again.")
+    }
+}
+/// What turns this recording into text.
+enum Source {
+    Local(Stream),
+    Cloud(Cloud),
+}
+
+const NO_MODEL: &str = "Speech model unavailable. Check Settings.";
+fn downloaded(id: &str) -> bool {
+    crate::models::registry::list_downloaded_models()
+        .iter()
+        .any(|m| m.complete && m.id == id)
+}
+
+// Speculative only. The stream decoder also preloads on its own thread,
+// accumulating PCM in Shared even if the cache was unloaded during idle.
+fn preload(ticket: u64, engine: Engine, out: Reporter) {
+    let _ = thread::Builder::new()
+        .name("recording-preload".into())
+        .spawn(move || {
+            if crate::models::downloader::is_valid_model_id(&engine.id)
+                && std::panic::catch_unwind(|| {
+                    gguf_asr::preload_if_current(
+                        ticket,
+                        &engine.id,
+                        &engine.accelerator,
+                        &engine.gpu,
+                    )
+                })
+                .is_err()
+            {
+                out.send(Report::Failed(NO_MODEL));
+            }
+        });
+}
+
 struct Mic(Option<u64>);
 impl Mic {
     fn drain(&mut self) -> Option<capture::NativeCaptureStats> {
@@ -147,28 +202,10 @@ fn record(
         return Ok(());
     }
     let ticket = gguf_asr::supersede_preloads();
-    let engine = Engine::read(&db);
-    // Speculative only. The stream decoder also preloads on its own thread,
-    // accumulating PCM in Shared even if the cache was unloaded during idle.
-    let preload = out.clone();
-    let _ = thread::Builder::new()
-        .name("recording-preload".into())
-        .spawn(move || {
-            if crate::models::downloader::is_valid_model_id(&engine.id) {
-                if std::panic::catch_unwind(|| {
-                    gguf_asr::preload_if_current(
-                        ticket,
-                        &engine.id,
-                        &engine.accelerator,
-                        &engine.gpu,
-                    )
-                })
-                .is_err()
-                {
-                    preload.send(Report::Failed("Speech model unavailable. Check Settings."));
-                }
-            }
-        });
+    let access = cloud::Access::read(&db, edit);
+    if access.is_none() {
+        preload(ticket, Engine::read(&db), out.clone());
+    }
     let mut ctx = target::initial(edit, rules)?;
     if !live() {
         return Ok(());
@@ -183,36 +220,41 @@ fn record(
         duration: flag(&db, "overlayShowDuration", true),
         sound: flag(&db, "readySoundEnabled", true),
     });
+    let caption = out.clone();
+    let show = s.captions;
+    let caption = move |line| {
+        if show {
+            caption.send(Report::Caption(line));
+        }
+    };
+    // After the checks on the target, so nothing connects for a password field. The connection
+    // takes about a second; what is said meanwhile waits in memory.
+    let cloud = access.map(|access| {
+        let (engine, out) = (Engine::read(&db), out.clone());
+        Cloud::open(access, &s, caption.clone(), move || preload(ticket, engine, out))
+    });
     if !matches!(commands.recv(), Ok(Command::Open)) {
         return Ok(());
     }
-    if !crate::models::registry::list_downloaded_models()
-        .iter()
-        .any(|m| m.complete && m.id == s.engine.id)
-    {
-        return Err("Speech model unavailable. Check Settings.");
+    if cloud.is_none() && !downloaded(&s.engine.id) {
+        return Err(NO_MODEL);
     }
     let lock = CAPTURE.lock().unwrap_or_else(|e| e.into_inner());
     if !live() {
         return Ok(());
     }
-    let caption = out.clone();
-    let show = s.captions;
-    let e = &s.engine;
-    let stream = Stream(
-        local_stream::open_recorder(
-            e.id.clone(),
-            e.language.clone(),
-            e.accelerator.clone(),
-            e.gpu.clone(),
-            move |line| {
-                if show {
-                    caption.send(Report::Caption(line));
-                }
-            },
-        )
-        .map_err(|_| "Speech model unavailable. Check Settings.")?,
-    );
+    let (source, feed): (_, capture::Feed) = match cloud {
+        Some(cloud) => {
+            let feed = Box::new(cloud.feed());
+            (Source::Cloud(cloud), feed)
+        }
+        None => {
+            let stream = Stream::open(&s.engine, caption)?;
+            let id = stream.0;
+            let feed = Box::new(move |pcm: &[i16]| local_stream::feed_native(id, pcm));
+            (Source::Local(stream), feed)
+        }
+    };
     if !live() {
         return Ok(());
     }
@@ -220,7 +262,7 @@ fn record(
     let choice = mic::choose(s.mic.clone(), &endpoints, &mic::last_good(&db));
     let label_known = choice.uid.is_some();
     let level = out.clone();
-    let info = capture::open_recorder(choice.uid, stream.0, move |event| {
+    let info = capture::open_recorder(choice.uid, feed, move |event| {
         level.send(match event {
             CaptureEvent::Level {
                 samples,
@@ -281,17 +323,32 @@ fn record(
     if !live() || samples < 8000 {
         return Ok(());
     }
-    let result = tauri::async_runtime::block_on(local_stream::local_stream_finish(stream.0))
-        .map_err(|_| "Speech recognition failed. Please try again.")?;
+    // `cleaned`: fillers and repeats are gone already, which is all the light clean-up does.
+    let (text, cleaned) = match source {
+        Source::Local(stream) => (stream.finish()?, false),
+        Source::Cloud(cloud) => match cloud.finish() {
+            Ok(text) => (text, true),
+            Err(_) if !live() => return Ok(()),
+            Err(_) if !downloaded(&s.engine.id) => {
+                return Err("Cloud speech failed. Please try again.")
+            }
+            Err(pcm) => {
+                let stream = Stream::open(&s.engine, |_| {})?;
+                let _ = local_stream::feed_native(stream.0, &pcm);
+                drop(pcm);
+                (stream.finish()?, false)
+            }
+        },
+    };
     if !live() {
         return Ok(());
     }
-    if result.text.trim().is_empty() {
+    if text.trim().is_empty() {
         return Err("No speech detected");
     }
     mic::remember(&db, &info.name, &endpoints);
-    let rendered = rules.render(&s, &ctx, &result.text, samples, |request| {
-        if !live() {
+    let rendered = rules.render(&s, &ctx, &text, samples, |request| {
+        if !live() || (cleaned && s.style == PolishStyle::Light) {
             return None;
         }
         out.send(Report::Polishing);

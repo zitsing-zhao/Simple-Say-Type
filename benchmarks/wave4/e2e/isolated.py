@@ -25,7 +25,7 @@ def verify(exe):
     exe = Path(exe).resolve(strict=True)
     data = exe.read_bytes()
     markers = (ID.encode(), b"SST_LIFECYCLE_PROBE", b"SST_E2E_WAV", b"SST_E2E_GAP_MS",
-               b"127.0.0.1:8978", b"wave4-timing.jsonl")
+               b"127.0.0.1:8978", b"127.0.0.1:8979", b"wave4-timing.jsonl")
     if (exe.name.lower() != "simple-say-type.exe" or b"com.simplesaytype.app" in data
             or not all(m in data for m in markers)):
         raise Unsafe("expected isolated Wave 4 E2E executable")
@@ -92,6 +92,7 @@ def seed(mode, style, case):
         "cloudAi.provider": "openai_compat", "cloudAi.model": "mock",
         "cloudAi.apiUrl": "http://127.0.0.1:8978/v1", "cloudAi.apiKey": "",
         "cloudAi.profiles": [], "cloudAi.activeProfileId": "", "cloudAi.profilesMigrated": True,
+        "cloudSpeech.enabled": case.startswith("qwen"),
         "cloudAi.quotaFallbackEnabled": False, "contextSelectionAiProfileId": "",
     }
     db = sqlite3.connect(PROFILE / "sayit.db")
@@ -110,6 +111,8 @@ class App:
         self.check = check
         self.foreground = None
         self.mode = mode
+        # Cloud speech needs no local model until something fails.
+        self.model = not case.startswith("qwen")
         self.temp = tempfile.TemporaryDirectory()
         self.directory = Path(self.temp.name)
         self.wav = self.directory / "mic.wav"
@@ -168,11 +171,11 @@ class App:
 
     def ready(self):
         end = time.monotonic() + 25
-        while self.request("status")[1:] != ["1", "1"]:
+        while self.request("status")[1:] != ["1", str(int(self.model))]:
             if time.monotonic() > end:
                 raise Unsafe("startup timeout")
         self.wait(max(0, self.started + (2.5 if self.mode == "classic" else .7) - time.monotonic()))
-        self.confirm()
+        self.confirm(self.model)
 
     def close(self, emergency=False):
         try:

@@ -14,8 +14,9 @@ import wave
 BUNDLE = "4afb1f70a17ce8a2264aba9bef8ccecbdec4a070caa3ba8da453e66eab2d3923"
 RELIABILITY = ("opening", "second-key", "cancel", "target-changed", "target-closed",
                "gap", "ai-error", "ai-slow", "ai-never", "edit", "selection-moved", "password")
+QWEN = ("qwen", "qwen-refused", "qwen-drop", "qwen-silent", "qwen-cancel", "qwen-resources")
 GROUPS = ("fast", "all", "latency", "raw", "smart", "parity", "parity-raw", "parity-light",
-          "reliability", "resources")
+          "reliability", "resources", "cloud")
 TIMES = ("key_open_ms", "key_packet_ms", "key_caption_ms", "stop_closed_ms", "stop_final_ms",
          "stop_sent_ms", "stop_arrival_ms", "reload_ms")
 METRICS = TIMES + ("private_bytes", "ws_bytes", "cpu_ms", "cpu_one_core_pct")
@@ -79,11 +80,18 @@ def plan(scenario, clips):
     for style in ("raw", "light"):
         if scenario in ("all", "parity", "parity-" + style):
             pairs.extend(("parity", style, clip, n) for n, clip in enumerate(clips, 1))
+    # Not part of "all": a comparison of the two recorders has no use for it.
+    for case in QWEN:
+        if scenario in ("cloud", case):
+            if case == "qwen":
+                pairs.extend((case, style, clips[0], n) for style in ("light", "raw", "smart") for n in range(1, 4))
+            else:
+                pairs.append((case, "light", clips[0], 1))
     modes = ("classic", "native")
     for i, (case, style, clip, n) in enumerate(pairs):
         for mode in (modes[::-1] if i % 2 else modes):
             # Classic records Voice Edit through the browser, which the harness blocks.
-            if mode == "classic" and case in ("edit", "selection-moved"):
+            if mode == "classic" and (case in ("edit", "selection-moved") or case in QWEN):
                 continue
             yield Trial(case, mode, style, clip, n)
 
@@ -153,7 +161,7 @@ def main():
     kind.add_argument("--dry-run", action="store_true")
     kind.add_argument("--live", action="store_true")
     parser.add_argument("--scenario", default="fast", help="one or more, comma separated: "
-                        + " ".join(GROUPS + RELIABILITY))
+                        + " ".join(GROUPS + RELIABILITY + QWEN))
     parser.add_argument("--suite", type=Path, default=Path(tempfile.gettempdir()) / "sst-wave3-baseline/suite")
     parser.add_argument("--from-clip", type=int, default=1)
     parser.add_argument("--mode", choices=("classic", "native"), help="only this mode, not for parity")
@@ -162,7 +170,7 @@ def main():
     args = parser.parse_args()
     clips = suite(args.suite.resolve())
     names = args.scenario.split(",")
-    if unknown := set(names) - set(GROUPS + RELIABILITY):
+    if unknown := set(names) - set(GROUPS + RELIABILITY + QWEN):
         parser.error(f"unknown scenario {sorted(unknown)}")
     trials = [trial for name in names for trial in plan(name, clips)]
     # To finish an interrupted parity run.

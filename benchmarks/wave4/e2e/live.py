@@ -8,9 +8,10 @@ import time
 from desktop import Guard, Hotkey, Target
 from isolated import App, PROFILE, TRACE, Unsafe, frequency, qpc, refuse_other_apps, snapshot, verify, wait_idle
 from mock_ai import Mock, Reply
+from mock_speech import Speech, TEXT
 from run import compare, fail, measurements, report
 
-NO_TEXT = {"opening", "cancel", "gap", "target-changed", "target-closed", "selection-moved", "password"}
+NO_TEXT = {"opening", "cancel", "gap", "target-changed", "target-closed", "selection-moved", "password", "qwen-cancel"}
 EDIT = {"edit", "selection-moved"}
 
 
@@ -47,6 +48,26 @@ def recent_key(app):
     return bool(match and int(match.group(1)) < 1000)
 
 
+def check_speech(row, text, speech, seconds):
+    case, light = row["case"], row["style"] == "light"
+    if speech.connections != 1:
+        fail(row, "speech_connections")
+    if case == "qwen-cancel":
+        if speech.finished:
+            fail(row, "cancel_finished_the_request")
+        return
+    answered = case in ("qwen", "qwen-resources")
+    if (text == TEXT) != answered:
+        fail(row, "wrong_recognizer")
+    if answered and (speech.audio < seconds * 32000 * .95 or not speech.finished):
+        fail(row, "audio_missing")
+    if speech.options and speech.options["disfluency_removal_enabled"] != (row["style"] != "raw"):
+        fail(row, "clean_up_option")
+    # Qwen has done the light clean-up. After a fallback it goes to the AI provider as usual.
+    if row["mock_calls"] != int(row["style"] == "smart" or (light and not answered)):
+        fail(row, "polish_requests")
+
+
 def check_result(row, text, reply):
     case = row["case"]
     if row["opens"] != row["closes"] or row["opens"] > 1:
@@ -59,7 +80,7 @@ def check_result(row, text, reply):
         fail(row, "wrong_or_duplicate_insertion")
     if reply.invalid or (row["style"] == "raw" and reply.calls):
         fail(row, "unexpected_request")
-    if row["style"] != "raw" and case != "selection-moved":
+    if row["style"] != "raw" and case != "selection-moved" and not case.startswith("qwen"):
         if not reply.calls:
             fail(row, "missing_mock_request")
         if not case.startswith("ai-") and reply.answers != 1:
@@ -109,7 +130,7 @@ def sample(app, trial, rows, stage, duration, loaded=True):
     rows.append(row)
 
 
-def dictate(app, trial, mock, rows, stage="dictation"):
+def dictate(app, trial, mock, speech, rows, stage="dictation"):
     """One attempt. Keep the row even on timeout, partial capture or safety abort."""
     row = trial.row(stage)
     row["pid"] = app.proc.pid
@@ -117,7 +138,8 @@ def dictate(app, trial, mock, rows, stage="dictation"):
     case = trial.case
     hz = frequency()
     reload = stage == "reload"
-    app.confirm(not reload)
+    app.confirm(app.model and not reload)
+    speech.reset(case)
     shutil.copyfile(trial.clip.path, app.wav)
     trace = Trace(app)
     mock.reply = reply = Reply(case)
@@ -134,8 +156,8 @@ def dictate(app, trial, mock, rows, stage="dictation"):
         if case == "second-key":
             app.wait(.09)
             key.send(target, False)
-        if case in ("cancel", "password"):
-            app.wait(.25 if case == "cancel" else 1.5)
+        if case in ("cancel", "qwen-cancel", "password"):
+            app.wait(1.5 if case == "password" else .25)
         elif case == "opening":
             until(app, lambda: any(e["event"] == "opening" for e in trace.read()), 4, "no_opening")
             app.wait(.4)
@@ -146,9 +168,9 @@ def dictate(app, trial, mock, rows, stage="dictation"):
                 return next((e["qpc"] for e in trace.read() if e["event"] == "first_packet"), None)
             until(app, packet, 7, "no_packet")
             end = packet() + hz * (1.7 if case == "gap" else trial.clip.seconds)
-            if case == "resources" and not reload:
+            if case in ("resources", "qwen-resources") and not reload:
                 app.wait(.5)
-                sample(app, trial, rows, "recording", 2)
+                sample(app, trial, rows, "recording", 2, app.model)
             if case in ("target-changed", "target-closed", "selection-moved"):
                 app.wait(2)
                 if case == "selection-moved":
@@ -196,6 +218,8 @@ def dictate(app, trial, mock, rows, stage="dictation"):
                        changes=len(target.arrivals), decoy_changes=len(other.arrivals) if other else 0,
                        mock_calls=reply.calls, chars=len(text), text_sha256=sha256(text.encode()).hexdigest())
             check_result(row, text, reply)
+            if case.startswith("qwen"):
+                check_speech(row, text, speech, trial.clip.seconds)
         finally:
             target.close()
             if other:
@@ -203,17 +227,26 @@ def dictate(app, trial, mock, rows, stage="dictation"):
     return row, text, arrival
 
 
-def resources(app, trial, mock, rows):
+def cloud_resources(app, trial, mock, speech, rows):
+    app.wait(max(0, app.started + 10 - time.monotonic()))
+    sample(app, trial, rows, "idle", 5, False)
+    row, _, arrival = dictate(app, trial, mock, speech, rows)
+    if row["ok"]:
+        app.wait(max(0, 25 - (qpc()-arrival)/frequency()))
+        sample(app, trial, rows, "post-30s", 5, False)
+
+
+def resources(app, trial, mock, speech, rows):
     app.wait(max(0, app.started + 25 - time.monotonic()))
     sample(app, trial, rows, "idle-loaded", 5)
-    row, _, arrival = dictate(app, trial, mock, rows)
+    row, _, arrival = dictate(app, trial, mock, speech, rows)
     if not row["ok"]:
         return
     app.wait(max(0, 25 - (qpc()-arrival)/frequency()))
     sample(app, trial, rows, "post-30s", 5)
     app.request("unload")
     sample(app, trial, rows, "idle-unloaded", 5, False)
-    dictate(app, trial, mock, rows, "reload")
+    dictate(app, trial, mock, speech, rows, "reload")
     app.confirm()
 
 
@@ -226,7 +259,7 @@ def execute(exe, directory, trials):
     rows, pending = [], None
     app = None
     try:
-        with Mock() as mock:
+        with Mock() as mock, Speech() as speech:
             for i, t in enumerate(trials):
                 start = len(rows)
                 try:
@@ -234,9 +267,11 @@ def execute(exe, directory, trials):
                         app = App(exe, t.mode, t.style, t.case, guard.check)
                         app.ready()
                     if t.case == "resources":
-                        resources(app, t, mock, rows)
+                        resources(app, t, mock, speech, rows)
+                    elif t.case == "qwen-resources":
+                        cloud_resources(app, t, mock, speech, rows)
                     else:
-                        row, text, _ = dictate(app, t, mock, rows)
+                        row, text, _ = dictate(app, t, mock, speech, rows)
                         if t.case == "parity":
                             if pending is None:
                                 pending = row, text

@@ -128,7 +128,7 @@
   "simple.polish.keyLabel": "API key",
   "simple.polish.keyPlaceholder": "Paste your API key",
   "simple.polish.keySavedLabel": "Key saved",
-  "simple.polish.keySavedNote": "Stored in Windows Credential Manager. Audio stays on this PC.",
+  "simple.polish.keySavedNote": "Stored in Windows Credential Manager. This provider gets text, never audio.",
   "simple.polish.keyReplace": "Replace",
   "simple.polish.keyRemove": "Remove",
   "simple.polish.keyCancel": "Cancel",

@@ -16,6 +16,11 @@ pub fn mock_config(mut config: AiProviderConfig) -> Result<AiProviderConfig, Str
     Ok(config)
 }
 
+/// A loopback stand-in for the speech service, never the real one or a real key.
+pub fn speech() -> (&'static str, String) {
+    ("ws://127.0.0.1:8979", "wave4-dummy".into())
+}
+
 pub fn mark(event: &'static str) {
     if !enabled() {
         return;

@@ -660,7 +660,12 @@ fn main() {
 
     // 本地模式：启动就在后台把模型加载起来，别等用户第一次按热键才等几百毫秒~几秒。
     // 非本地模式不加载，避免白占几百 MB 内存。
-    if storage.get("workMode", None).as_str() == Some("local") {
+    // The same goes for cloud speech: then the model is needed only for a voice edit or a fallback.
+    #[cfg(windows)]
+    let cloud = recorder::cloud::in_use(&storage);
+    #[cfg(not(windows))]
+    let cloud = false;
+    if !cloud && storage.get("workMode", None).as_str() == Some("local") {
         let model_id = storage
             .get("localAsr.modelId", None)
             .as_str()
@@ -891,6 +896,8 @@ fn main() {
             runtime::runtime_status,
             #[cfg(windows)]
             recorder::ai::recorder_quota_warning,
+            #[cfg(windows)]
+            recorder::cloud::cloud_speech_problem,
             // Store
             commands::storage::store_get,
             commands::storage::store_set,

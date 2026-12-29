@@ -6,6 +6,7 @@ import { Switch } from '@/components/ui/switch'
 import { isDirectCaptureOn, isWindowsWebView, setDirectCaptureOn } from '@/services/recorder/windowsDirect'
 import type { SelectOption } from '@/components/ui/select'
 import { useT } from '@/i18n/useT'
+import { CloudSpeechSection } from './CloudSpeechSection'
 import { choicesExcept, SHORTCUT_CHOICES } from './shortcutChoices'
 import { CardGroup, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
 import type { SpeechModelState } from './useSpeechModel'
@@ -13,6 +14,7 @@ import type { SpeechModelState } from './useSpeechModel'
 const keyLabel = (value: string) => SHORTCUT_CHOICES.find((choice) => choice.value === value)?.label ?? value
 
 interface DictationTabProps {
+  native: boolean
   modelState: SpeechModelState
   onDownloadModel: () => void
   dictateKey: string
@@ -24,7 +26,7 @@ interface DictationTabProps {
 }
 
 export function DictationTab({
-  modelState, onDownloadModel, dictateKey, editKey, mic, micOptions, onChangeKey, onChangeMic,
+  native, modelState, onDownloadModel, dictateKey, editKey, mic, micOptions, onChangeKey, onChangeMic,
 }: DictationTabProps) {
   const t = useT()
   const [nativeCapture, setNativeCapture] = useState(isDirectCaptureOn)
@@ -105,6 +107,7 @@ export function DictationTab({
           )}
         </CardGroup>
       </section>
+      {isWindowsWebView() && <CloudSpeechSection native={native} />}
     </>
   )
 }

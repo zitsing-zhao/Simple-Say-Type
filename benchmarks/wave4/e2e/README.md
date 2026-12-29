@@ -42,6 +42,8 @@ The standalone idle check is minimized. It supplies a nonexistent WAV path so ev
 
 `--scenario` takes several names separated by commas, for example to finish an interrupted run.
 
+`--scenario cloud` (about 3 minutes, native only) covers cloud speech with a loopback service on port 8979, never the real one or a real key: `qwen` in each style, `qwen-refused` (401), `qwen-drop` (connection lost while speaking), `qwen-silent` (no answer after the stop), `qwen-cancel` and `qwen-resources`. Each run starts with the local model unloaded, and the three failures must insert the local model's text.
+
 ## Reading the results
 
 Mode order alternates AB/BA per pair. Consecutive trials with the same mode and style can share a warmed process within latency or parity. The app reads `runtime.nativeEnabled` at startup. Both microphone settings are empty. The page uses direct Windows capture with browser fallback blocked. The WAV backend feeds the normal sink at 48 kHz mono float in 10 ms packets, continuing with silence. Smart and Light use a 250 ms local echo of the ASR input, so a canned answer cannot mask transcription differences. Voice Edit returns EDITED for the selected word. This measures neither hardware latency nor real AI quality.
