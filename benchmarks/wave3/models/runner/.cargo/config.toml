@@ -1,0 +1,3 @@
+# As in client/src-tauri/.cargo/config.toml: MSVC must read the native sources as UTF-8.
+[env]
+CL = "/utf-8"
