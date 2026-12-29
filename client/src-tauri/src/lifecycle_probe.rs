@@ -12,9 +12,14 @@ pub fn configure(builder: tauri::Builder<Wry>, context: &tauri::Context<Wry>) ->
     }
     assert_eq!(context.config().identifier, crate::defaults::APP_DIR);
     let dir = std::path::PathBuf::from(std::env::var_os("SST_LIFECYCLE_PROBE").unwrap());
+    // Settings normally requests a temporary stream to obtain device names.
+    let init = "if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = async () => { throw Error('probe') };";
+    #[cfg(sst_e2e)]
+    let init = if crate::e2e::enabled() {
+        format!("{init}localStorage.setItem('sayit.windowsDirectCapture','on');")
+    } else { init.to_owned() };
     builder.plugin(tauri::plugin::Builder::<Wry>::new("lifecycle-probe")
-        // Settings normally requests a temporary stream to obtain device names.
-        .js_init_script("navigator.mediaDevices.getUserMedia = async () => { throw Error('probe') };")
+        .js_init_script(init)
         .setup(move |app, _| {
             let app = app.clone();
             std::thread::spawn(move || serve(app, &dir));
@@ -38,6 +43,8 @@ fn serve(app: AppHandle, dir: &std::path::Path) {
             }
             "close" => app.get_webview_window("main").unwrap().close().unwrap(),
             "sample" => crate::keyboard::write_health_snapshot("lifecycle"),
+            #[cfg(sst_e2e)]
+            "unload" if crate::e2e::enabled() => { crate::models::gguf_asr::unload(); }
             "cold-reload" => {
                 crate::models::gguf_asr::unload();
                 app.get_webview_window("main").unwrap().reload().unwrap();

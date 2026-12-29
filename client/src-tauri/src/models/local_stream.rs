@@ -766,6 +766,7 @@ fn worker_loop_with_stats(
                     stats.lag_samples += 1;
                 }
                 if stats.partials == 1 {
+                    #[cfg(sst_e2e)] crate::e2e::mark("first_caption");
                     stats.first_partial_ms = started.elapsed().as_millis();
                     diag::log(
                         "local/stream",
@@ -816,6 +817,7 @@ fn worker_loop_with_stats(
     let text = progress.finish(&mut decoder, &region);
     decoder.on_session_end();
     let text = text?;
+    #[cfg(sst_e2e)] crate::e2e::mark("final_ready");
     stats.final_ms = t0.elapsed().as_millis();
     stats.vad_ms = progress.vad_time.as_millis();
     stats.preview_cuts = progress.preview_cuts;

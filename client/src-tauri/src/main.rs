@@ -26,6 +26,8 @@ mod textproc;
 mod runtime;
 #[cfg(windows)]
 mod lifecycle_probe;
+#[cfg(sst_e2e)]
+mod e2e;
 
 use storage::Storage;
 use window::WindowState;

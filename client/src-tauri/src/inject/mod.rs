@@ -731,6 +731,7 @@ unsafe fn do_inject(target: HWND, focus: HWND, text: &str, restore_clipboard: bo
         make_key_input(vk_v, KEYEVENTF_KEYUP),
         make_key_input(vk_ctrl, KEYEVENTF_KEYUP),
     ];
+    #[cfg(sst_e2e)] crate::e2e::mark("insertion_sent");
     let sent = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     // 立刻抓 GetLastError（后面的 sleep/release_modifiers 会把它冲掉）。
     // sent=0 且 err=5(ERROR_ACCESS_DENIED) => UIPI 拦截：目标窗口权限比 SayIt 高
@@ -1116,6 +1117,7 @@ unsafe fn wm_paste_verified(
         let normalized = normalize_for_edit(text, multiline);
         let wide: Vec<u16> = normalized.encode_utf16().chain(std::iter::once(0)).collect();
         let mut result_val: usize = 0;
+        #[cfg(sst_e2e)] crate::e2e::mark("insertion_sent");
         let send_ok = SendMessageTimeoutW(
             paste_target,
             EM_REPLACESEL,
@@ -1166,6 +1168,7 @@ unsafe fn wm_paste_verified(
 
 #[cfg(windows)]
 unsafe fn send_wm_paste(hwnd: HWND, paste_id: u64, attempt: usize) -> bool {
+    #[cfg(sst_e2e)] crate::e2e::mark("insertion_sent");
     let mut result_val: usize = 0;
     let send_ok = SendMessageTimeoutW(
         hwnd,
