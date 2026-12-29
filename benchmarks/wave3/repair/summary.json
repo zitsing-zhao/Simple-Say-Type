@@ -1,0 +1,225 @@
+{
+ "clips": 136,
+ "sets": {
+  "read-en": {
+   "clips": 30,
+   "wanted": 6,
+   "error_pct": {
+    "first pass": 9.63,
+    "second pass": 10.13,
+    "score.py repair": 9.8,
+    "wave 1 guarded": 9.8,
+    "candidate": 9.47
+   },
+   "better": 1,
+   "worse": 0,
+   "same": 29
+  },
+  "read-zh": {
+   "clips": 30,
+   "wanted": 3,
+   "error_pct": {
+    "first pass": 5.41,
+    "second pass": 5.41,
+    "score.py repair": 5.41,
+    "wave 1 guarded": 5.41,
+    "candidate": 5.41
+   },
+   "better": 0,
+   "worse": 0,
+   "same": 30
+  },
+  "talk-zh": {
+   "clips": 15,
+   "wanted": 0,
+   "error_pct": {
+    "first pass": 6.43,
+    "second pass": 6.43,
+    "score.py repair": 6.43,
+    "wave 1 guarded": 6.43,
+    "candidate": 6.43
+   },
+   "better": 0,
+   "worse": 0,
+   "same": 15
+  },
+  "talk-mixed": {
+   "clips": 30,
+   "wanted": 26,
+   "error_pct": {
+    "first pass": 11.44,
+    "second pass": 9.32,
+    "score.py repair": 9.32,
+    "wave 1 guarded": 9.32,
+    "candidate": 9.11
+   },
+   "better": 10,
+   "worse": 0,
+   "same": 20
+  },
+  "talk-en": {
+   "clips": 15,
+   "wanted": 1,
+   "error_pct": {
+    "first pass": 17.57,
+    "second pass": 18.24,
+    "score.py repair": 16.89,
+    "wave 1 guarded": 17.57,
+    "candidate": 17.57
+   },
+   "better": 0,
+   "worse": 0,
+   "same": 15
+  },
+  "tech-en": {
+   "clips": 8,
+   "wanted": 6,
+   "error_pct": {
+    "first pass": 18.37,
+    "second pass": 16.33,
+    "score.py repair": 16.33,
+    "wave 1 guarded": 14.29,
+    "candidate": 15.31
+   },
+   "better": 3,
+   "worse": 0,
+   "same": 5
+  },
+  "tech-mixed": {
+   "clips": 8,
+   "wanted": 8,
+   "error_pct": {
+    "first pass": 9.35,
+    "second pass": 7.48,
+    "score.py repair": 7.48,
+    "wave 1 guarded": 6.54,
+    "candidate": 7.48
+   },
+   "better": 3,
+   "worse": 1,
+   "same": 4
+  },
+  "all": {
+   "clips": 136,
+   "wanted": 50,
+   "error_pct": {
+    "first pass": 8.95,
+    "second pass": 8.56,
+    "score.py repair": 8.4,
+    "wave 1 guarded": 8.33,
+    "candidate": 8.29
+   },
+   "better": 17,
+   "worse": 1,
+   "same": 118
+  }
+ },
+ "safety": {
+  "edited": 23,
+  "edited_same_error": 5,
+  "frame_changed": 0,
+  "reference_edited": 1,
+  "reference_wanted": 37
+ },
+ "terms": {
+  "n": 36,
+  "squashed": {
+   "first pass": 19,
+   "second pass": 25,
+   "score.py repair": 25,
+   "wave 1 guarded": 27,
+   "candidate": 25
+  },
+  "word_ci": {
+   "first pass": 16,
+   "second pass": 19,
+   "score.py repair": 19,
+   "wave 1 guarded": 22,
+   "candidate": 21
+  },
+  "exact_case_word": {
+   "first pass": 12,
+   "second pass": 5,
+   "score.py repair": 12,
+   "wave 1 guarded": 15,
+   "candidate": 16
+  },
+  "lost": {
+   "squashed": [],
+   "word_ci": [
+    "memo"
+   ],
+   "exact_case_word": [
+    "memo"
+   ]
+  }
+ },
+ "triggers": {
+  "stutter": {
+   "wanted": 6,
+   "only": 8.79,
+   "without": 8.44,
+   "better": 13,
+   "worse": 1
+  },
+  "shape": {
+   "wanted": 9,
+   "only": 8.79,
+   "without": 8.44,
+   "better": 14,
+   "worse": 1
+  },
+  "embedded": {
+   "wanted": 34,
+   "only": 8.68,
+   "without": 8.56,
+   "better": 10,
+   "worse": 0
+  },
+  "short_name": {
+   "wanted": 11,
+   "only": 8.87,
+   "without": 8.37,
+   "better": 15,
+   "worse": 1
+  }
+ },
+ "app_first_pass": {
+  "wanted": 53,
+  "better": 17,
+  "worse": 1,
+  "same": 118,
+  "error_before": 9.26,
+  "error_after": 8.6
+ },
+ "limit_estimate": {
+  "first_pass_ms_p50": 272.9,
+  "limits": {
+   "300": {
+    "started": 19,
+    "better": 4,
+    "worse": 0
+   },
+   "400": {
+    "started": 38,
+    "better": 12,
+    "worse": 1
+   },
+   "500": {
+    "started": 42,
+    "better": 13,
+    "worse": 1
+   },
+   "700": {
+    "started": 52,
+    "better": 17,
+    "worse": 1
+   },
+   "1000": {
+    "started": 53,
+    "better": 17,
+    "worse": 1
+   }
+  }
+ }
+}
