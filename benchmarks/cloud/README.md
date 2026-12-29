@@ -21,3 +21,27 @@ the metric of `benchmarks/asr/score.py` next to the Wave 3 local results. Prompt
 - Free plan limits seen in the answers: 100 requests a day per model and account, also for the polish model.
 
 Not covered: pure Chinese, a real microphone, the paid plan, the user's own voice.
+
+## Ten models through OpenRouter, same evening
+
+`openrouter.py`, 50 clips per model: 48 scored short clips and two of about 40 s for speed. The total price was about $0.13.
+Error % with English / mixed / all 48; wait in ms for clips under 20 s without retries (p50 / p95); the two 40 s clips; price from
+the answers.
+
+| Model | English | Mixed | All (95%) | Terms of 36 | Wait | 40 s clips | $/h |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| qwen-audio-3.1-asr-flash | 6.9 | 4.5 | 5.8 (2.9-8.9) | 34 | 1232 / 2387 | 4.9, 4.5 s | 0.011 |
+| mai-transcribe-2.5 | 8.5 | 4.9 | 6.8 (4.0-9.9) | 35 | 995 / 1648 | 3.8, 5.7 s | 0.107 |
+| scribe-v3 | 8.5 | 5.2 | 7.0 (4.1-10.3) | 34 | 972 / - | 3.2, 3.1 s | 0.200 |
+| voxtral-mini-transcribe-3-1 | 8.3 | 5.5 | 7.0 (4.4-9.8) | 33 | 720 / 1260 | 2.2, 2.2 s | 0.195 |
+| gpt-transcribe | 9.1 | 6.5 | 7.9 (5.2-11.0) | 33 | 926 / 1178 | 4.4, 4.1 s | 0.289 |
+| cohere transcribe-2 | 9.1 | 7.1 | 8.2 (5.4-11.2) | 33 | 946 / 1274 | 3.4, 6.2 s | 0.090 |
+| grok-stt-2.0 | 9.6 | 7.1 | 8.5 (5.6-11.8) | 34 | 1113 / 2251 | 5.1, 11.9 s | 0.100 |
+| gemini-3.5-transcribe | 8.5 | 10.0 | 9.2 (5.9-12.8) | 34 | 984 / 1469 | 2.3, 2.3 s | 0.288 |
+| whisper-large-v3-turbo | 19.8 | 13.3 | 16.8 (10.9-23.5) | 34 | 1325 / 3644 | 9.3, 5.7 s | 0.026 |
+| nemotron-3.5-transcribe | 11.0 | 35.6 | 22.3 (13.4-32.8) | 32 | 769 / 1242 | 2.5, 3.0 s | 0.077 |
+| SenseVoice, on the PC | 13.2 | 10.7 | 12.1 (9.0-15.4) | 19 | | | |
+| Fun-ASR Nano, on the PC | 8.8 | 6.8 | 7.9 (5.2-10.8) | 31 | | | |
+
+The first eight overlap: 48 clips do not separate them. These waits include OpenRouter (Whisper turbo took 757 ms straight from
+Groq). Two models ran at a time. Whisper returned nothing for one clip.
