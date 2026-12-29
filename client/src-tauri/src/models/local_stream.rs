@@ -485,12 +485,15 @@ impl Progress {
         region: &[f32],
         early: bool,
     ) -> Option<(usize, usize)> {
+        // SenseVoice 停顿时整块就能用于终稿，即使超了原有的预算也不再切预览。
+        if early && open.end < base + region.len() {
+            return None;
+        }
         let cost = self.last_tail_cost?;
         let span = self.preview_at..open.end;
         let early = early
             && self.budget_override.is_none()
             && !self.last_emitted.is_empty()
-            && open.end == base + region.len()
             && open.len() >= SOFT_COMMIT_MIN_SEC * SR
             && cost >= EARLY_CUT_BUDGET;
         let over_budget = cost >= self.budget_override.unwrap_or(TENTATIVE_BUDGET)
@@ -562,9 +565,12 @@ impl Progress {
 
         let tail = self.preview_at..open.end;
         let stitched = self.preview_at > open.start;
+        // 已拼接的 SenseVoice 字幕在首轮停顿直接补整块，不先识别即将被替换的尾句。
+        // 整块走 decode_final，松键不打断它，取消会话仍通过 cancel 中止。
+        let consolidate_now = early && speech_closed && stitched;
         let decodes_before = self.decodes;
         let t0 = Instant::now();
-        let tail_out = if tail.is_empty() {
+        let tail_out = if consolidate_now || tail.is_empty() {
             DecodeOutput::default()
         } else if stitched {
             self.decode_preview(decoder, base, region, tail.clone(), cancel, gate)?
@@ -577,20 +583,22 @@ impl Progress {
             self.last_tail_cost = Some(t0.elapsed());
         }
 
-        let mut shown = self.preview_text.clone();
-        gguf_asr::append_segment_text(&mut shown, &tail_out.text);
-        // 停下来了（这一轮没有新的人声、这段话后面已经有静音）：补一次整块识别，
-        // 字幕换成准的版本，预览从块尾接着切。松键时终稿直接复用这次的结果。
-        // 没切过预览时整块已经识别过，这里只是趁停顿把标点补上（多数模型什么都不做）。
-        if !decoded_now && speech_closed {
+        // 停顿后用整块文字替换预览，继续说话时只追加新尾句。持续静音不重复补整块。
+        let shown = if consolidate_now && tail.is_empty() && self.finalized.as_ref() == Some(&open) {
+            self.preview_text.clone()
+        } else if !decoded_now && speech_closed {
             let whole = self.decode_final(decoder, base, region, open.clone(), Some(cancel))?;
             if stitched {
                 self.preview_text = whole.clone();
                 self.preview_at = open.end;
                 self.consolidations += 1;
             }
-            shown = whole;
-        }
+            whole
+        } else {
+            let mut shown = self.preview_text.clone();
+            gguf_asr::append_segment_text(&mut shown, &tail_out.text);
+            shown
+        };
 
         let mut display = self.committed_text.clone();
         gguf_asr::append_segment_text(&mut display, &shown);
@@ -1090,8 +1098,11 @@ mod tests {
             self.early
         }
 
-        fn decode(&mut self, samples: &[f32], _cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
+        fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
             self.calls.push(samples.len());
+            if cancel.is_some_and(|token| token.is_cancelled()) {
+                return Err(gguf_asr::ABORTED.into());
+            }
             Ok(DecodeOutput {
                 text: format!("[{}]", samples.len()),
                 language: None,
@@ -1294,6 +1305,78 @@ mod tests {
         p.last_emitted = "previous".into();
         region.push(0.0);
         assert_eq!(cut(&p, &region), None, "closed speech");
+        p.last_tail_cost = Some(TENTATIVE_BUDGET);
+        assert_eq!(p.preview_cut(&open, &separated, base, &region, true), None);
+        assert_eq!(p.preview_cut(&open, &separated, base, &region, false), Some((cached, cached + SR)));
+    }
+
+    // 已切过一次预览，下一轮输入补齐当前句和静音，尚未处理停顿。
+    fn before_first_closed_tick() -> (Progress, FakeDecoder, Vec<f32>) {
+        let mut audio = speech_with_pauses(8);
+        let active = audio.len() + 13 * SR / 10;
+        audio.extend(speech_with_pauses(1));
+        let mut p = Progress::default();
+        let mut d = FakeDecoder { early: true, ..Default::default() };
+        assert!(tick(&mut p, &mut d, &audio[..13 * SR / 10]).is_some());
+        p.last_tail_cost = Some(EARLY_CUT_BUDGET);
+        assert!(tick(&mut p, &mut d, &audio[..active]).is_some());
+        assert_eq!((p.preview_cuts, p.committed_at, p.consolidations), (1, 0, 0));
+        assert!(p.preview_at > p.preview_base && p.preview_at < active);
+        p.last_tail_cost = Some(TENTATIVE_BUDGET);
+        (p, d, audio)
+    }
+
+    #[test]
+    fn first_closed_tick_replaces_stitched_preview_and_finish_needs_no_decode() {
+        let (mut p, mut d, audio) = before_first_closed_tick();
+        let before = d.calls.len();
+        let shown = tick(&mut p, &mut d, &audio).unwrap();
+        let whole = p.finalized.clone().unwrap();
+        assert_eq!(whole, p.preview_base..p.preview_at);
+        assert_eq!(&d.calls[before..], &[whole.len()], "only the whole open chunk");
+        assert_eq!(shown, format!("[{}]", whole.len()), "no doubled prefix");
+        assert_eq!((p.preview_cuts, p.consolidations, p.committed_at), (1, 1, 0));
+        let attempts = p.attempted_decodes;
+        assert_eq!(finish(&mut p, &mut d, &audio), shown);
+        assert_eq!(p.attempted_decodes, attempts);
+        assert_eq!(d.calls.len(), before + 1);
+    }
+
+    #[test]
+    fn continued_pause_is_idle_and_resume_appends_only_new_speech() {
+        let (mut p, mut d, mut audio) = before_first_closed_tick();
+        let mut expected = tick(&mut p, &mut d, &audio).unwrap();
+        let at = p.preview_at;
+        let work = (p.attempted_decodes, p.cache_hits, p.consolidations);
+        audio.resize(audio.len() + SR / 2, 0.0);
+        assert_eq!(tick(&mut p, &mut d, &audio), None);
+        assert_eq!((p.attempted_decodes, p.cache_hits, p.consolidations), work);
+
+        audio.extend_from_slice(&speech()[..13 * SR / 10]);
+        let shown = tick(&mut p, &mut d, &audio).unwrap();
+        let tail_len = audio.len() - at;
+        assert_eq!(d.calls.last(), Some(&tail_len));
+        assert_eq!(p.attempted_decodes, work.0 + 1);
+        gguf_asr::append_segment_text(&mut expected, &format!("[{tail_len}]"));
+        assert_eq!(shown, expected);
+        assert_eq!(
+            finish(&mut p, &mut d, &audio),
+            finish(&mut Progress::default(), &mut FakeDecoder::default(), &audio)
+        );
+    }
+
+    #[test]
+    fn canceled_consolidation_does_not_replace_the_prefix_or_cache_an_abort() {
+        let (mut p, mut d, audio) = before_first_closed_tick();
+        let before = (p.preview_at, p.preview_text.clone(), p.cache.len());
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let (stop, busy) = (AtomicBool::new(false), AtomicBool::new(false));
+        let gate = PreviewGate { stop: &stop, busy: &busy };
+        assert_eq!(p.tick(&mut d, &audio, &cancel, &gate).unwrap_err(), gguf_asr::ABORTED);
+        assert_eq!((p.preview_at, p.preview_text, p.cache.len()), before);
+        assert_eq!((p.aborted_decodes, p.consolidations, p.committed_at), (1, 0, 0));
+        assert!(p.finalized.is_none() && !busy.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -1343,6 +1426,7 @@ mod tests {
         assert_eq!(err, gguf_asr::ABORTED);
         assert!(!busy.load(Ordering::SeqCst));
         assert_eq!((p.decodes, p.preview_cuts, p.committed_at), (1, 0, 0));
+        assert_eq!((p.attempted_decodes, p.aborted_decodes), (1, 0), "gate skipped inference");
         assert_eq!(
             finish(&mut p, &mut d, &audio),
             finish(&mut Progress::default(), &mut FakeDecoder::default(), &audio)
