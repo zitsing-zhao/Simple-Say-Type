@@ -53,7 +53,9 @@ def check_result(row, text, reply):
         fail(row, "mic_balance")
     if case != "password" and row["opens"] != 1:
         fail(row, "missing_capture")
-    if row["decoy_changes"] or row["changes"] > 1 or row["sends"] > 1:
+    # An EDIT control reports a replaced selection as two changes: removed, then inserted.
+    limit = 2 if case == "edit" and text == "hello EDITED again" else 1
+    if row["decoy_changes"] or row["changes"] > limit or row["sends"] > 1:
         fail(row, "wrong_or_duplicate_insertion")
     if reply.invalid or (row["style"] == "raw" and reply.calls):
         fail(row, "unexpected_request")
@@ -73,7 +75,7 @@ def check_result(row, text, reply):
         if case == "cancel" and row["stop_final_ms"] != "":
             fail(row, "cancel_finalized")
         return
-    if row["changes"] != 1 or row["sends"] != 1 or not text:
+    if not 1 <= row["changes"] <= limit or row["sends"] != 1 or not text:
         fail(row, "missing_insert")
     if case == "edit" and text != "hello EDITED again":
         fail(row, "edit_failed")

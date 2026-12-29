@@ -82,6 +82,9 @@ def plan(scenario, clips):
     modes = ("classic", "native")
     for i, (case, style, clip, n) in enumerate(pairs):
         for mode in (modes[::-1] if i % 2 else modes):
+            # Classic records Voice Edit through the browser, which the harness blocks.
+            if mode == "classic" and case in ("edit", "selection-moved"):
+                continue
             yield Trial(case, mode, style, clip, n)
 
 

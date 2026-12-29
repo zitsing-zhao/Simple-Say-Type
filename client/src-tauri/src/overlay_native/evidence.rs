@@ -156,7 +156,7 @@ fn shots() {
     }
 }
 
-fn private_bytes() -> usize {
+pub(crate) fn private_bytes() -> usize {
     let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
     mem.cb = std::mem::size_of_val(&mem) as u32;
     unsafe {

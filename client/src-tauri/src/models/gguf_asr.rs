@@ -614,9 +614,6 @@ const SENSEVOICE_TAIL_PAD_MS: usize = 300;
 /// SenseVoice Small（d_model=512）每层矩阵很小，实测在 Core Ultra 9 185H（6 性能核）上
 /// 4 线程在空闲与高负载下均优于或持平 6/8 线程、抖动更小且少占三分之一核心。
 const SENSEVOICE_MAX_CPU_THREADS: i32 = 4;
-/// 一次解码超过这个时长后，会话收尾时在 CPU SenseVoice 上重建空 session，把 ggml scheduler
-/// 峰值工作集（20 s 约 70 MB）在 0 ms 内还给系统，模型权重继续常驻。
-const SHRINK_SESSION_MIN_SAMPLES: usize = 6 * 16_000;
 
 fn is_cpu_backend(backend: &str) -> bool {
     backend.to_lowercase().contains("cpu")
@@ -1403,9 +1400,9 @@ pub fn transcribe_cancellable(
     .map(|o| o.text)
 }
 
-/// 一次口述结束后调用：如果 CPU SenseVoice 的 session 曾因长音频扩出大块激活/logits 缓冲，
-/// 就在同一份常驻 Model 上重建一个空 session（实测 0 ms），把约 70 MB 峰值工作集立即还给系统，
-/// 模型权重保留在内存里，下一次识别无冷启动开销。
+/// Called after every dictation. A CPU SenseVoice session keeps the buffers of its largest decode:
+/// 181 MiB after 0.9 s of audio, 243 MiB after 20 s. A new session on the same loaded model gives
+/// them back, and the next decode takes just as long (see `session_memory_and_cost_of_a_fresh_one`).
 pub(crate) fn shrink_idle_session() {
     let Ok(mut cache) = CACHE.lock() else {
         return;
@@ -1415,7 +1412,7 @@ pub(crate) fn shrink_idle_session() {
     };
     if entry.arch != "sensevoice"
         || !is_cpu_backend(&entry.backend)
-        || entry.peak_decoded_samples < SHRINK_SESSION_MIN_SAMPLES
+        || entry.peak_decoded_samples == 0
     {
         return;
     }
@@ -2668,10 +2665,55 @@ mod tests {
         assert_eq!(zh_text, "语音输入法测试成功。");
         let en_text = transcribe(id, "auto", "cpu", "", &en, SR_U).unwrap();
         assert!(en_text.contains("quick brown fox") && en_text.contains("2026"), "got {en_text:?}");
-        // en 超过 6 s，应触发 session 重建并仍能立刻继续正常识别
+        // 触发 session 重建，并仍能立刻继续正常识别
         shrink_idle_session();
         let zh_after = transcribe(id, "auto", "cpu", "", &zh, SR_U).unwrap();
         assert_eq!(zh_after, "语音输入法测试成功。");
+        unload();
+    }
+
+    /// What a session keeps after a short dictation, and what a fresh one costs the next decode.
+    /// `cargo test --release session_memory -- --ignored --nocapture`
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "measurement"]
+    fn session_memory_and_cost_of_a_fresh_one() {
+        let _model_guard = test_model_lock();
+        let id = "sensevoice-small-gguf";
+        assert!(model_present(id));
+        init_backends();
+        let mib = || crate::overlay_native::evidence::private_bytes() / (1 << 20);
+        let renew = || {
+            let t = std::time::Instant::now();
+            shrink_idle_session();
+            t.elapsed().as_secs_f64() * 1000.0
+        };
+        let zh = read_test_wav();
+        let clip = |sec: f32| {
+            zh.iter().copied().cycle().take((sec * SR_U as f32) as usize).collect::<Vec<_>>()
+        };
+        let decode = |pcm: &[f32]| {
+            let t = std::time::Instant::now();
+            transcribe(id, "auto", "cpu", "", pcm, SR_U).unwrap();
+            t.elapsed().as_secs_f64() * 1000.0
+        };
+        preload(id, "cpu", "").unwrap();
+        eprintln!("loaded {} MiB", mib());
+        for sec in [0.9, 2.0, 4.5, 10.0, 20.0] {
+            decode(&clip(sec));
+            let kept = mib();
+            let ms = renew();
+            eprintln!("after {sec} s: kept {kept} MiB, renewed {} MiB in {ms:.1} ms", mib());
+        }
+        let pcm = clip(0.9);
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        decode(&pcm);
+        let kept = median((0..25).map(|_| decode(&pcm)).collect());
+        let fresh = median((0..25).map(|_| { renew(); decode(&pcm) }).collect());
+        eprintln!("0.9 s decode: kept session {kept:.1} ms, fresh session {fresh:.1} ms");
         unload();
     }
 

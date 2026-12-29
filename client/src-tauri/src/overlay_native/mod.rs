@@ -4,7 +4,7 @@
 mod canvas;
 mod draw;
 #[cfg(test)]
-mod evidence;
+pub(crate) mod evidence;
 mod host;
 mod scene;
 
