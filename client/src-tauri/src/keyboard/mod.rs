@@ -1546,6 +1546,14 @@ fn emit_ptt_release(state: &HookSharedState, vk: u32, gen: u64, reason: &'static
         shift_key,
         meta_key,
     };
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        if let Some(owner) = state.app_handle.try_state::<crate::recorder::RecorderHandle>() {
+            owner.key(crate::recorder::Key::PttUp);
+            return;
+        }
+    }
     let _ = state.app_handle.emit("ptt-up", &event);
 }
 
@@ -1850,6 +1858,34 @@ pub fn spawn_health_watchdog() {
         });
 }
 
+#[cfg(windows)]
+fn dispatch_recording(state: &Arc<HookSharedState>, action: &HookAction, watchdog: &std::sync::mpsc::Sender<HookAction>) -> bool {
+    use crate::recorder::{Key, RecorderHandle};
+    use tauri::Manager;
+    let Some(owner) = state.app_handle.try_state::<RecorderHandle>() else { return false };
+    let key = match *action {
+        HookAction::PttDown { vk, gen } => {
+            owner.key(Key::PttDown);
+            spawn_ptt_release_watchdog(state.clone(), watchdog.clone(), vk, gen);
+            return true;
+        }
+        HookAction::HfToggle { vk } => Key::Down { edit: false, vk, chord: is_ctrl_hotkey(vk) },
+        HookAction::VoiceAction { event: "toggle-edit", vk } => Key::Down { edit: true, vk, chord: is_ctrl_hotkey(vk) },
+        HookAction::HfRelease { vk, held_ms } => Key::Up { edit: false, vk, held_ms },
+        HookAction::VoiceRelease { event: "toggle-edit", vk, held_ms } => Key::Up { edit: true, vk, held_ms },
+        HookAction::ChordDown { event, vk } => {
+            mask_start_menu();
+            Key::Down { edit: event == "toggle-edit", vk, chord: true }
+        }
+        HookAction::ChordInterrupted { held_ms, .. } => Key::Interrupted(held_ms),
+        HookAction::Escape { token, .. } => Key::Escape(token),
+        HookAction::CardHotkey { action: CARD_HOTKEY_COPY, token } => Key::Copy(token),
+        _ => return false,
+    };
+    owner.key(key);
+    true
+}
+
 /// Dispatcher 线程：日志与 emit（可能阻塞）都在这里做，钩子回调只往队列里投递。
 /// Windows 的低级钩子与 macOS 的 event tap 共用这一份，事件名和载荷只有一处定义。
 #[cfg(any(windows, target_os = "macos"))]
@@ -1866,6 +1902,8 @@ fn spawn_dispatcher(
             let _alive_guard = DispatcherAliveGuard::new();
             crate::commands::system::write_log_line("[ptt-dispatcher] thread started");
             while let Ok(action) = action_rx.recv() {
+                #[cfg(windows)]
+                if dispatch_recording(&dispatch_state, &action, &watchdog_action_tx) { continue; }
                 match action {
                     HookAction::Shutdown => break,
                     HookAction::Diag { vk, msg_name, flags, scan_code } => {

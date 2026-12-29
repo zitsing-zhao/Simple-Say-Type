@@ -627,3 +627,21 @@ fn a_replaced_local_session_gets_nothing_and_the_old_capture_fails() {
     assert_eq!((old.samples().len(), new.samples().len()), (480, 0));
     assert!(!stats.errors.is_empty());
 }
+
+#[test]
+fn recorder_needs_no_ack_and_survives_page_reload() {
+    let mut rig = Rig::new([Ok(16000)]);
+    rig.registry = &super::super::wasapi::RECORDER;
+    rig.timing.page_gone = Duration::from_millis(10);
+    let info = rig.registry.start_recorder(
+        rig.backend.take().unwrap(), Box::new(|_| {}), Box::new(|_| Ok(true)), rig.timing.clone(),
+    ).unwrap();
+    let sink = rig.sink();
+    sink.audio(&[0.1f32; 1600], 1);
+    eventually("first block", || sink.shared.stats().output_samples > 0);
+    super::super::close_all_for_page_reload();
+    thread::sleep(Duration::from_millis(60));
+    assert_eq!(rig.live(), 1);
+    assert!(rig.registry.stop(info.session_id).unwrap().errors.is_empty());
+    assert_eq!(rig.live(), 0);
+}

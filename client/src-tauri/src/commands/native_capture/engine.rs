@@ -331,8 +331,20 @@ impl TrailingQuiet {
 }
 
 /// Everything that leaves the worker.
+pub(crate) enum CaptureEvent {
+    Level { samples: usize, rms: f32, quiet: bool },
+    Lost,
+}
+
+type Listener = Box<dyn Fn(CaptureEvent) + Send>;
+
+enum Destination {
+    Page(Channel<InvokeResponseBody>),
+    Recorder(Listener),
+}
+
 struct Output {
-    channel: Channel<InvokeResponseBody>,
+    channel: Destination,
     feed: Option<Feed>,
     quiet: TrailingQuiet,
     /// The streaming session takes no more audio.
@@ -343,17 +355,21 @@ struct Output {
 
 impl Output {
     fn json(&self, value: serde_json::Value) {
-        let _ = self.channel.send(InvokeResponseBody::Json(value.to_string()));
+        match &self.channel {
+            Destination::Page(channel) => { let _ = channel.send(InvokeResponseBody::Json(value.to_string())); }
+            Destination::Recorder(listener) if matches!(value["type"].as_str(), Some("error" | "lost")) => listener(CaptureEvent::Lost),
+            _ => {}
+        }
     }
 
     fn error(&self, message: &str) {
-        log(&format!("stream error: {message}"));
+        if matches!(self.channel, Destination::Page(_)) { log(&format!("stream error: {message}")); }
         self.shared.note_error(message);
         self.json(serde_json::json!({ "type": "error", "message": message }));
     }
 
     fn warning(&self, message: &str) {
-        log(&format!("stream warning: {message}"));
+        if matches!(self.channel, Destination::Page(_)) { log(&format!("stream warning: {message}")); }
         Shared::note(&self.shared.warnings, message);
         self.json(serde_json::json!({ "type": "warning", "message": message }));
     }
@@ -394,15 +410,17 @@ impl Output {
             }
             self.quiet.push(pcm);
             let sum: f64 = pcm.iter().map(|s| (f64::from(*s) / 32768.0).powi(2)).sum();
-            self.json(serde_json::json!({
-                "type": "level",
-                "samples": pcm.len(),
-                "rms": (sum / pcm.len().max(1) as f64).sqrt(),
-                "finishedSpeaking": self.quiet.finished_speaking(),
-            }));
-        } else {
+            let rms = (sum / pcm.len().max(1) as f64).sqrt();
+            let quiet = self.quiet.finished_speaking();
+            match &self.channel {
+                Destination::Page(_) => self.json(serde_json::json!({
+                    "type": "level", "samples": pcm.len(), "rms": rms, "finishedSpeaking": quiet,
+                })),
+                Destination::Recorder(listener) => listener(CaptureEvent::Level { samples: pcm.len(), rms: rms as f32, quiet }),
+            }
+        } else if let Destination::Page(channel) = &self.channel {
             let bytes = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-            let _ = self.channel.send(InvokeResponseBody::Raw(bytes));
+            let _ = channel.send(InvokeResponseBody::Raw(bytes));
         }
         self.shared.counters.output_samples.fetch_add(pcm.len() as u64, Ordering::Relaxed);
     }
@@ -533,7 +551,7 @@ fn run<B: Backend>(
             continue;
         }
         let last_ack = Duration::from_millis(shared.last_ack_ms.load(Ordering::Relaxed));
-        if first_audio.is_some_and(|first| now >= first.max(last_ack) + timing.page_gone) {
+        if matches!(out.channel, Destination::Page(_)) && first_audio.is_some_and(|first| now >= first.max(last_ack) + timing.page_gone) {
             log("the page stopped responding, closing the microphone");
             return;
         }
@@ -606,7 +624,20 @@ impl Registry {
         feed: Option<Feed>,
         timing: Timing,
     ) -> Result<NativeCaptureInfo, String> {
+        self.open(backend, Destination::Page(channel), feed, timing)
+    }
+
+    pub fn start_recorder<B: Backend>(
+        &'static self, backend: B, listener: Listener, feed: Feed, timing: Timing,
+    ) -> Result<NativeCaptureInfo, String> {
+        self.open(backend, Destination::Recorder(listener), Some(feed), timing)
+    }
+
+    fn open<B: Backend>(
+        &'static self, backend: B, channel: Destination, feed: Option<Feed>, timing: Timing,
+    ) -> Result<NativeCaptureInfo, String> {
         let direct = feed.is_some();
+        let page = matches!(channel, Destination::Page(_));
         let shared = Arc::new(Shared {
             mode: AtomicU8::new(RUN),
             opened_at: Instant::now(),
@@ -632,7 +663,12 @@ impl Registry {
             let worker = thread::Builder::new()
                 .name("sst-native-capture".into())
                 .spawn(move || {
-                    run(backend, &mut out, &timing, ready_tx);
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run(backend, &mut out, &timing, ready_tx);
+                    })).is_err() {
+                        out.shared.note_error("capture_panic");
+                        out.lost("capture_panic");
+                    }
                     let _ = done_tx.send(());
                     // Ended without `stop`: nobody else removes it.
                     self.with(|sessions| sessions.remove(&session_id));
@@ -662,7 +698,7 @@ impl Registry {
         let open_ms = shared.now().as_millis() as u64;
         log(&format!(
             "session {session_id} started (WASAPI) device={:?} default={} rate={} channels={} direct={direct} open_ms={open_ms}",
-            opened.name, opened.is_default, opened.rate, opened.channels
+            if page { &opened.name } else { "native" }, opened.is_default, opened.rate, opened.channels
         ));
         Ok(NativeCaptureInfo {
             session_id,
