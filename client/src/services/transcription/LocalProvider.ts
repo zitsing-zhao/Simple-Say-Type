@@ -8,6 +8,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { IS_MAC } from '@/lib/platform'
 import * as bridge from '../bridge'
 import { getSetting } from '../store'
 import { addRuntimeEvent } from '../debugLog'
@@ -76,8 +77,8 @@ export class LocalProvider extends BufferedProvider {
   protected async onConnect(callbacks: TranscriptionCallbacks): Promise<boolean> {
     const [modelId, accelerator, gpuDevice, modelsResult] = await Promise.all([
       getSetting('localAsr.modelId', 'sensevoice-small-gguf') as Promise<string>,
-      getSetting('localAsr.accelerator', 'auto') as Promise<string>,
-      getSetting('localAsr.gpuDevice', '') as Promise<string>,
+      IS_MAC ? getSetting<string>('localAsr.accelerator', 'auto') : undefined,
+      IS_MAC ? getSetting<string>('localAsr.gpuDevice', '') : undefined,
       invoke<{ id: string; complete: boolean }[]>('list_downloaded_models')
         .then((models) => ({ ok: true as const, models }))
         .catch((err) => ({ ok: false as const, err })),
@@ -102,12 +103,13 @@ export class LocalProvider extends BufferedProvider {
       return false
     }
 
-    // 已下载：后台触发预热/重载，不阻塞录音启动（空闲卸载后的冷重载与麦克风开启/说话并行，
-    // 引擎内部通过 CACHE 锁与后续流式或整段识别互斥复用，不会重复加载）。
-    // 预加载失败（如文件损坏、显卡后端异常）不代表不能用，真正原因留给识别阶段报出来。
-    void invoke<string>('preload_local_model', { modelId, accelerator, gpuDevice }).catch((err) => {
-      addRuntimeEvent('warn', 'local', 'Local model preload failed; provider remains marked ready', { error: String(err) })
-    })
+    // On Windows idle connects only check availability. Rust warms up on
+    // startup and prepareRun reloads during speech after an idle unload.
+    if (IS_MAC) {
+      void invoke<string>('preload_local_model', { modelId, accelerator, gpuDevice }).catch((err) => {
+        addRuntimeEvent('warn', 'local', 'Local model preload failed; provider remains marked ready', { error: String(err) })
+      })
+    }
     callbacks.onReady?.({ asr: true, llm: false })
     return true
   }

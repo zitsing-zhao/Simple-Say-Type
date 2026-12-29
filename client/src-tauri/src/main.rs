@@ -23,6 +23,9 @@ mod overlay_native;
 mod recorder;
 #[cfg(windows)]
 mod textproc;
+mod runtime;
+#[cfg(windows)]
+mod lifecycle_probe;
 
 use storage::Storage;
 use window::WindowState;
@@ -697,7 +700,17 @@ fn main() {
     let keyboard_hook = KeyboardHookManager::new();
     let context_detector = ContextDetector::new();
 
-    tauri::Builder::default()
+    let mode = runtime::Mode::resolve(cfg!(windows), storage.get("runtime.nativeEnabled", None).as_bool());
+    let native = mode == runtime::Mode::Native;
+    let mut context = tauri::generate_context!();
+    if native {
+        // Keep Tauri's usual automatic creation and setup order in classic mode.
+        context.config_mut().app.windows.iter_mut()
+            .find(|window| window.label == "main")
+            .expect("main window configuration")
+            .create = false;
+    }
+    let builder = tauri::Builder::default()
         // 单实例锁：必须作为第一个插件注册。第二次启动时不新开进程，
         // 而是唤起已有窗口，避免两个客户端同时收全局热键、各插一份文本。
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -708,19 +721,18 @@ fn main() {
                 log::info!("Second launch with --minimized while already running; staying hidden");
                 return;
             }
-            if let Some(w) = app.get_webview_window("main") {
-                window::show_main_window(&w);
-                if args.iter().any(|a| a == "--open-about") {
-                    let _ = w.emit("open-about", ());
-                }
-            }
-        }))
+            runtime::open_settings(app, args.iter().any(|a| a == "--open-about"));
+        }));
+    #[cfg(windows)]
+    let builder = lifecycle_probe::configure(builder, &context);
+    builder
+        .manage(mode)
         .manage(storage)
         .manage(window_state)
         .manage(keyboard_hook)
         .manage(context_detector)
-        .on_page_load(|webview, payload| {
-            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+        .on_page_load(move |webview, payload| {
+            if !native && webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 commands::native_capture::close_all_for_page_reload();
             }
         })
@@ -775,7 +787,11 @@ fn main() {
             // 自动更新安装完成后，看门人进程会带 --open-about 重新拉起本程序，
             // 用于自动打开并跳转到关于页，让用户能确认更新已生效。
             let launched_open_about = std::env::args().any(|arg| arg == "--open-about");
-            if let Some(main_window) = app.get_webview_window("main") {
+            if native {
+                if !launched_minimized || launched_open_about {
+                    runtime::open_settings(app.handle(), launched_open_about);
+                }
+            } else if let Some(main_window) = app.get_webview_window("main") {
                 prepare_main_window(app.handle(), &main_window);
 
                 if !launched_minimized {
@@ -800,7 +816,9 @@ fn main() {
                     let _ = main_window.emit("open-about", ());
                 }
             }
-            spawn_main_window_watchdog(app.handle().clone(), launched_minimized);
+            if !native {
+                spawn_main_window_watchdog(app.handle().clone(), launched_minimized);
+            }
 
             // 托盘图标 + 原生菜单（macOS：菜单栏图标）
             commands::tray::build_tray(app.handle())?;
@@ -822,7 +840,7 @@ fn main() {
             // 把首次 overlay WebView 的创建成本挪到启动后的空闲时段。延迟执行避免与主窗
             // 首屏、托盘和键盘钩子争抢启动资源；用户若在此之前已开始口述，预热会看到
             // overlay 已存在或正在显示并安全跳过。
-            {
+            if !native {
                 let overlay_app = app.handle().clone();
                 let _ = thread::Builder::new()
                     .name("overlay-prewarm".to_string())
@@ -847,6 +865,7 @@ fn main() {
             Some(vec!["--minimized"]),
         ))
         .invoke_handler(tauri::generate_handler![
+            runtime::runtime_mode,
             // Store
             commands::storage::store_get,
             commands::storage::store_set,
@@ -1020,19 +1039,23 @@ fn main() {
             models::test_audio::run_asr_benchmark,
             models::test_audio::get_test_audio_b64,
         ])
-        .on_window_event(|window, event| {
-            // 点击关闭按钮时隐藏到托盘，而不是退出
+        .on_window_event(move |window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+                if mode.hide_on_close(window.label()) {
                     api.prevent_close();
                     window::hide_main_window(window);
                 }
             }
         })
         // Upstream installs pending SayIt updates on exit here. This app has no updater on purpose.
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
-        .run(|_app_handle, _event| {
+        .run(move |_app_handle, _event| {
+            if let tauri::RunEvent::ExitRequested { code, ref api, .. } = _event {
+                if mode.prevent_exit(code) {
+                    api.prevent_exit();
+                }
+            }
             // macOS：主窗藏起来后点 Dock 图标，系统发 Reopen，此时把主窗显示出来。
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {

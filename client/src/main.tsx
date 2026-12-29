@@ -5,6 +5,7 @@ import SimpleApp from './simple/SimpleApp'
 import './index.css'
 import { addRuntimeEvent } from './services/debugLog'
 import { initRuntimeConfig } from './services/runtimeConfig'
+import { invoke } from './services/bridge'
 import { initProviderFromStore } from './services/transcription'
 import { initLanguage, initLocaleDefaults } from './stores/language'
 import { upgradeRetiredAiModelsOnStartup } from './features/settings/aiProfileStore'
@@ -37,9 +38,10 @@ async function bootstrap() {
   // 录音链路只读运行时键，旧模型名要在第一次录音之前换掉（见函数注释）
   await upgradeRetiredAiModelsOnStartup()
   await initProviderFromStore()
-  void startWebviewKeyboardFallback()
+  const native = !IS_MAC && (await invoke<'classic' | 'native'>('runtime_mode')) === 'native'
+  if (!native) void startWebviewKeyboardFallback()
   ReactDOM.createRoot(document.getElementById('root')!).render(
-    <SimpleApp />,
+    <SimpleApp native={native} />,
   )
 }
 
