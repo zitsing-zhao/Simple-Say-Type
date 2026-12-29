@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -68,6 +69,31 @@ def wait_for_idle(max_preflight_cpu: float = 12.0, retries: int = 20) -> tuple[f
     raise SystemExit("No idle window found within preflight retries")
 
 
+STREAM_WORK_RE = re.compile(r"\[stream-work\]\s+(.*)")
+KV_RE = re.compile(r"([a-zA-Z0-9_]+)=([^\s]+)")
+
+
+def parse_stream_work_stderr(stderr_text: str) -> list[dict]:
+    """Parse opt-in SAYIT_STREAM_WORK_STATS=1 stderr lines into dicts."""
+    parsed: list[dict] = []
+    for line in stderr_text.splitlines():
+        m = STREAM_WORK_RE.search(line)
+        if not m:
+            continue
+        rec: dict = {}
+        for k, v in KV_RE.findall(m.group(1)):
+            try:
+                rec[k] = int(v)
+            except ValueError:
+                try:
+                    rec[k] = float(v)
+                except ValueError:
+                    rec[k] = v
+        if rec:
+            parsed.append(rec)
+    return parsed
+
+
 def run_trial(
     models_dir: Path,
     runner_bin_dir: Path,
@@ -77,6 +103,7 @@ def run_trial(
     max_preflight_cpu: float = 12.0,
     max_other_cpu: float = 35.0,
     max_sustained_other_cpu: float = 20.0,
+    stream_work_stats: bool = False,
 ) -> tuple[list[dict], dict]:
     preflight_cpu, idle_mb = wait_for_idle(max_preflight_cpu=max_preflight_cpu)
     runner_exe = runner_bin_dir / "sensevoice-runner.exe"
@@ -89,6 +116,7 @@ def run_trial(
         for f in [runner_exe, *dlls]:
             shutil.copy2(f, root / f.name)
         out_file = root / f"{mode}.jsonl"
+        stderr_file = root / f"{mode}.stderr.log"
         env = {
             "SST_BENCH_MODELS": str(models_dir),
             "SAYIT_ASR_THREADS": str(threads),
@@ -100,38 +128,42 @@ def run_trial(
             "SystemRoot": os.environ["SystemRoot"],
             "PATH": str(root) + ";" + os.environ.get("SystemRoot", r"C:\Windows") + r"\System32",
         }
+        if stream_work_stats:
+            env["SAYIT_STREAM_WORK_STATS"] = "1"
         cmd = [str(root / runner_exe.name), mode, "--manifest", str(manifest), "--out", str(out_file)]
         other_samples: list[float] = []
         total_samples: list[float] = []
         t0 = time.monotonic()
-        with subprocess.Popen(cmd, cwd=root, env=env, stderr=subprocess.PIPE, text=True) as child:
-            proc = psutil.Process(child.pid)
-            psutil.cpu_percent()
-            while child.poll() is None:
-                reason = competing_busy(idle_mb, child.pid)
-                if reason is not None:
-                    child.terminate()
-                    raise SystemExit(f"Contaminated trial ({reason}), discarding")
-                try:
-                    s0 = time.monotonic()
-                    c0 = sum(proc.cpu_times()[:2])
-                    sys_cpu = psutil.cpu_percent(1.0)
-                    c1 = sum(proc.cpu_times()[:2])
-                    dt = max(1e-3, time.monotonic() - s0)
-                    runner_pct = 100.0 * (c1 - c0) / dt / max(1, psutil.cpu_count() or 1)
-                    other_pct = max(0.0, sys_cpu - runner_pct)
-                    total_samples.append(sys_cpu)
-                    other_samples.append(other_pct)
-                except psutil.NoSuchProcess:
-                    break
-            rc = child.wait()
-            stderr_tail = (child.stderr.read() or "")[-800:] if child.stderr else ""
+        with stderr_file.open("w", encoding="utf-8") as err_fp:
+            with subprocess.Popen(cmd, cwd=root, env=env, stderr=err_fp, text=True) as child:
+                proc = psutil.Process(child.pid)
+                psutil.cpu_percent()
+                while child.poll() is None:
+                    reason = competing_busy(idle_mb, child.pid)
+                    if reason is not None:
+                        child.terminate()
+                        raise SystemExit(f"Contaminated trial ({reason}), discarding")
+                    try:
+                        s0 = time.monotonic()
+                        c0 = sum(proc.cpu_times()[:2])
+                        sys_cpu = psutil.cpu_percent(1.0)
+                        c1 = sum(proc.cpu_times()[:2])
+                        dt = max(1e-3, time.monotonic() - s0)
+                        runner_pct = 100.0 * (c1 - c0) / dt / max(1, psutil.cpu_count() or 1)
+                        other_pct = max(0.0, sys_cpu - runner_pct)
+                        total_samples.append(sys_cpu)
+                        other_samples.append(other_pct)
+                    except psutil.NoSuchProcess:
+                        break
+                rc = child.wait()
         wall_sec = time.monotonic() - t0
+        stderr_text = stderr_file.read_text("utf-8", errors="replace") if stderr_file.is_file() else ""
         if rc != 0:
-            raise SystemExit(f"Runner exited with code {rc}: {stderr_tail}")
+            raise SystemExit(f"Runner exited with code {rc}: {stderr_text[-800:]}")
         if not out_file.is_file():
             raise SystemExit("Runner produced no output JSONL")
         rows = [json.loads(line) for line in out_file.read_text("utf-8").splitlines() if line.strip()]
+        work_stats = parse_stream_work_stderr(stderr_text) if stream_work_stats else []
 
     max_other = max(other_samples) if other_samples else 0.0
     mean_other = (sum(other_samples) / len(other_samples)) if other_samples else 0.0
@@ -164,7 +196,10 @@ def run_trial(
         "max_consec_ge_20": max_consec_ge_20,
         "samples": len(other_samples),
         "contaminated": contaminated,
+        "stream_work_stats_count": len(work_stats),
     }
+    if work_stats:
+        diag["_stream_work_stats"] = work_stats
     print(
         f"[{mode}] wall={wall_sec:.1f}s preflight={preflight_cpu:.1f}% "
         f"mean_other={mean_other:.1f}% p95_other={p95_other:.1f}% max_other={max_other:.1f}% "
@@ -199,7 +234,8 @@ def main() -> None:
     ap.add_argument("--out-dir", type=Path, required=True, help="Fresh output directory outside the repo")
     ap.add_argument("--modes", default="offline,live,memory", help="Comma-separated modes to run")
     ap.add_argument("--memory-runs", type=int, default=3)
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=4, help="SAYIT_ASR_THREADS value (e.g. 2, 3, or 4)")
+    ap.add_argument("--stream-work-stats", action="store_true", help="Set SAYIT_STREAM_WORK_STATS=1 and capture [stream-work] stderr lines")
     ap.add_argument("--max-preflight-cpu", type=float, default=12.0)
     ap.add_argument("--max-other-cpu", type=float, default=35.0)
     args = ap.parse_args()
@@ -230,8 +266,18 @@ def main() -> None:
         rows, diag = run_trial(
             models_dir, bin_dir, "live", suite_dir / "suite.tsv",
             threads=args.threads, max_preflight_cpu=args.max_preflight_cpu, max_other_cpu=args.max_other_cpu,
+            stream_work_stats=args.stream_work_stats,
         )
         (out_dir / "live.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", "utf-8")
+        sw = diag.pop("_stream_work_stats", [])
+        if sw:
+            # live mode runs one untimed offline warm-up before the live loop; if [stream-work]
+            # lines match len(rows) align 1:1 with clip IDs.
+            if len(sw) == len(rows):
+                sw = [{"id": r["id"], **s} for r, s in zip(rows, sw)]
+            (out_dir / "stream_work_stats.jsonl").write_text(
+                "\n".join(json.dumps(s, ensure_ascii=False) for s in sw) + "\n", "utf-8"
+            )
         trials_diag.append(diag)
 
     if "memory" in modes:
@@ -248,6 +294,7 @@ def main() -> None:
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "host": host_info(),
         "threads": args.threads,
+        "stream_work_stats": args.stream_work_stats,
         "accelerator": "cpu",
         "language": "auto",
         "suite_version": suite_meta.get("suite_version"),

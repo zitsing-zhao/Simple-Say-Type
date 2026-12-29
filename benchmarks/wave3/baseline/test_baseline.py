@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import score_baseline as sb  # noqa: E402
+import run_baseline as rb  # noqa: E402
 
 
 class Wave3BaselineScoringTests(unittest.TestCase):
@@ -107,6 +108,76 @@ class Wave3BaselineScoringTests(unittest.TestCase):
             self.assertLess(pm["error_delta_pct"], 0.0)
             self.assertLess(pm["cpu_ms_per_audio_sec_delta"], 0.0)
             self.assertLess(pm["audio_amplification_delta_x"], 0.0)
+
+    def test_stream_work_stats_parsing_and_paused_vs_continuous_paired(self) -> None:
+        stderr_sample = (
+            "some unrelated log\n"
+            "[stream-work] input_samples=640000 decoded_samples=5760000 decodes=42 cache_hits=8 cuts=3 consolidations=4\n"
+            "[stream-work] input_samples=640000 decoded_samples=7680000 decodes=55 cache_hits=2 cuts=1 consolidations=0\n"
+        )
+        parsed = rb.parse_stream_work_stderr(stderr_sample)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["input_samples"], 640000)
+        self.assertEqual(parsed[0]["decoded_samples"], 5760000)
+        self.assertEqual(parsed[0]["decodes"], 42)
+        self.assertEqual(parsed[0]["cache_hits"], 8)
+        self.assertEqual(parsed[1]["cuts"], 1)
+
+        suite_meta = {
+            "suite_version": "test-sw-v1",
+            "total_clips": 2,
+            "total_audio_sec": 80.0,
+            "items": [
+                {
+                    "id": "long-mid-paused/zh-0", "bucket": "long-30-60s-paused", "lang": "zh", "stop_kind": "paused",
+                    "synthetic_composition": True, "source_ids": ["read-zh/1"], "talk": False,
+                    "ref": "测试暂停长语音。", "phrases": "", "sec": 40.0, "onset_ms": 300.0, "offset_ms": 38800.0, "wav_sha256": "p1",
+                },
+                {
+                    "id": "long-mid-cont/zh-0", "bucket": "long-30-60s-continuous", "lang": "zh", "stop_kind": "abrupt",
+                    "synthetic_composition": True, "source_ids": ["read-zh/2"], "talk": False,
+                    "ref": "测试连续长语音。", "phrases": "", "sec": 40.0, "onset_ms": 300.0, "offset_ms": 39850.0, "wav_sha256": "c1",
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base_dir, cand_dir = root / "c390666-t4", root / "c849499-t4"
+            base_dir.mkdir()
+            cand_dir.mkdir()
+            (base_dir / "run_meta.json").write_text(json.dumps({"threads": 4, "suite_wav_bundle_sha256": "b1", "build_manifest": {"commit": "c390666"}}), "utf-8")
+            (cand_dir / "run_meta.json").write_text(json.dumps({"threads": 4, "suite_wav_bundle_sha256": "b1", "build_manifest": {"commit": "c849499"}}), "utf-8")
+            live_rows = [
+                {"id": "long-mid-paused/zh-0", "sec": 40.0, "text": "测试暂停长语音。", "final_ms": 5.0, "cpu_ms": 60000.0, "partials": [[800.0, "测试暂停长语音。"]], "ws_mb": 260.0, "private_mb": 250.0, "peak_ws_mb": 280.0},
+                {"id": "long-mid-cont/zh-0", "sec": 40.0, "text": "测试连续长语音。", "final_ms": 400.0, "cpu_ms": 80000.0, "partials": [[900.0, "测试连续长语音。"]], "ws_mb": 260.0, "private_mb": 250.0, "peak_ws_mb": 280.0},
+            ]
+            cand_rows = [
+                {**live_rows[0], "cpu_ms": 48000.0},
+                {**live_rows[1], "cpu_ms": 64000.0},
+            ]
+            (base_dir / "live.jsonl").write_text("\n".join(json.dumps(r) for r in live_rows) + "\n", "utf-8")
+            (cand_dir / "live.jsonl").write_text("\n".join(json.dumps(r) for r in cand_rows) + "\n", "utf-8")
+            (base_dir / "stream_work_stats.jsonl").write_text(
+                json.dumps({"id": "long-mid-paused/zh-0", **parsed[0]}) + "\n"
+                + json.dumps({"id": "long-mid-cont/zh-0", **parsed[1]}) + "\n",
+                "utf-8",
+            )
+            (cand_dir / "stream_work_stats.jsonl").write_text(
+                json.dumps({"id": "long-mid-paused/zh-0", "input_samples": 640000, "decoded_samples": 4480000, "decodes": 30, "cache_hits": 10, "cuts": 5, "consolidations": 4}) + "\n"
+                + json.dumps({"id": "long-mid-cont/zh-0", "input_samples": 640000, "decoded_samples": 5760000, "decodes": 40, "cache_hits": 4, "cuts": 3, "consolidations": 0}) + "\n",
+                "utf-8",
+            )
+
+            cmp = sb.paired_compare(suite_meta, base_dir, cand_dir)
+            pm = cmp["paired"]["modes"]["live"]
+            self.assertEqual(cmp["paired"]["baseline_threads"], 4)
+            self.assertEqual(pm["decoded_to_input_ratio_baseline"], 10.5)
+            self.assertEqual(pm["decoded_to_input_ratio_candidate"], 8.0)
+            self.assertEqual(pm["decoded_to_input_ratio_delta"], -2.5)
+            self.assertEqual(pm["by_speech_pattern"]["long_paused"]["decoded_to_input_ratio_baseline"], 9.0)
+            self.assertEqual(pm["by_speech_pattern"]["long_paused"]["decoded_to_input_ratio_candidate"], 7.0)
+            self.assertEqual(pm["by_speech_pattern"]["long_continuous"]["decoded_to_input_ratio_baseline"], 12.0)
+            self.assertEqual(pm["by_speech_pattern"]["long_continuous"]["decoded_to_input_ratio_candidate"], 9.0)
 
 
 if __name__ == "__main__":

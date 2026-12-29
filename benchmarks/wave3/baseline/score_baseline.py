@@ -171,6 +171,11 @@ def score_run(suite_meta: dict, run_dir: Path) -> dict[str, Any]:
     run_meta = json.loads((run_dir / "run_meta.json").read_text("utf-8")) if (run_dir / "run_meta.json").is_file() else {}
     live_rows = {r["id"]: r for r in _load_jsonl(run_dir / "live.jsonl")} if (run_dir / "live.jsonl").is_file() else {}
     off_rows = {r["id"]: r for r in _load_jsonl(run_dir / "offline.jsonl")} if (run_dir / "offline.jsonl").is_file() else {}
+    sw_rows = {
+        r["id"]: r
+        for r in (_load_jsonl(run_dir / "stream_work_stats.jsonl") if (run_dir / "stream_work_stats.jsonl").is_file() else [])
+        if "id" in r
+    }
     mem_runs = [
         _load_jsonl(p) for p in sorted(run_dir.glob("memory-*.jsonl"))
     ]
@@ -286,6 +291,20 @@ def score_run(suite_meta: dict, run_dir: Path) -> dict[str, Any]:
                     "peak_ws_max": round(float(max(r["peak_ws_mb"] for r in live_sub)), 1),
                 },
                 "decoded_audio_volume": vol,
+                "stream_work_stats": (
+                    {
+                        "n": len([cid for cid in cids if cid in sw_rows]),
+                        "input_samples": (in_s := sum(int(sw_rows[cid].get("input_samples", 0)) for cid in cids if cid in sw_rows)),
+                        "decoded_samples": (dec_s := sum(int(sw_rows[cid].get("decoded_samples", 0)) for cid in cids if cid in sw_rows)),
+                        "decoded_to_input_ratio": round(dec_s / max(1, in_s), 3),
+                        "decodes": sum(int(sw_rows[cid].get("decodes", 0)) for cid in cids if cid in sw_rows),
+                        "cache_hits": sum(int(sw_rows[cid].get("cache_hits", 0)) for cid in cids if cid in sw_rows),
+                        "cuts": sum(int(sw_rows[cid].get("cuts", 0)) for cid in cids if cid in sw_rows),
+                        "consolidations": sum(int(sw_rows[cid].get("consolidations", 0)) for cid in cids if cid in sw_rows),
+                    }
+                    if any(cid in sw_rows for cid in cids)
+                    else None
+                ),
             }
 
         if off_sub:
@@ -347,12 +366,19 @@ def score_run(suite_meta: dict, run_dir: Path) -> dict[str, Any]:
         lg: summarize_subset([it["id"] for it in items if it["lang"] == lg])
         for lg in ("en", "zh", "mixed")
     }
+    by_speech_pattern = {
+        "long_paused": summarize_subset([it["id"] for it in items if it["bucket"] in ("long-30-60s-paused", "long-90-120s-paused")]),
+        "long_continuous": summarize_subset([it["id"] for it in items if it["bucket"] in ("long-30-60s-continuous", "long-90-120s-continuous")]),
+        "normal_paused": summarize_subset([it["id"] for it in items if it["bucket"] == "normal-paused"]),
+        "short_normal_abrupt": summarize_subset([it["id"] for it in items if it["bucket"] in ("short-abrupt", "normal-abrupt", "tech-en", "tech-mixed")]),
+    }
 
     return {
         "scorer_backend": scorer_backend,
         "run_meta": run_meta,
         "overall": summarize_subset(ids),
         "by_bucket": by_bucket,
+        "by_speech_pattern": by_speech_pattern,
         "by_stop_kind": by_stop,
         "by_language": by_lang,
         "technical_terms": tech_terms,
@@ -374,6 +400,8 @@ def paired_compare(suite_meta: dict, base_dir: Path, cand_dir: Path) -> dict[str
         "scorer_backend": backend,
         "baseline_commit": base_summary.get("run_meta", {}).get("build_manifest", {}).get("commit"),
         "candidate_commit": cand_summary.get("run_meta", {}).get("build_manifest", {}).get("commit"),
+        "baseline_threads": base_summary.get("run_meta", {}).get("threads"),
+        "candidate_threads": cand_summary.get("run_meta", {}).get("threads"),
         "same_suite_wav_bundle": (
             base_summary.get("run_meta", {}).get("suite_wav_bundle_sha256")
             == cand_summary.get("run_meta", {}).get("suite_wav_bundle_sha256")
@@ -435,6 +463,34 @@ def paired_compare(suite_meta: dict, base_dir: Path, cand_dir: Path) -> dict[str
                     cl["decoded_audio_volume"]["audio_amplification_x"]
                     - bl["decoded_audio_volume"]["audio_amplification_x"], 2
                 )
+            if bl.get("stream_work_stats") and cl.get("stream_work_stats"):
+                paired["modes"][mode]["decoded_to_input_ratio_baseline"] = bl["stream_work_stats"]["decoded_to_input_ratio"]
+                paired["modes"][mode]["decoded_to_input_ratio_candidate"] = cl["stream_work_stats"]["decoded_to_input_ratio"]
+                paired["modes"][mode]["decoded_to_input_ratio_delta"] = round(
+                    cl["stream_work_stats"]["decoded_to_input_ratio"]
+                    - bl["stream_work_stats"]["decoded_to_input_ratio"], 3
+                )
+            # Keep pause-rich vs continuous long speech separate in paired summary
+            pat_cmp = {}
+            for pat in ("long_paused", "long_continuous"):
+                bp_l = base_summary.get("by_speech_pattern", {}).get(pat, {}).get("live")
+                cp_l = cand_summary.get("by_speech_pattern", {}).get(pat, {}).get("live")
+                if bp_l and cp_l:
+                    entry = {
+                        "n": bp_l["n"],
+                        "cpu_ms_per_audio_sec_delta": round(cp_l["cpu_ms_per_audio_sec"] - bp_l["cpu_ms_per_audio_sec"], 1),
+                        "error_delta_pct": round(cp_l["error_pct"] - bp_l["error_pct"], 2),
+                    }
+                    if bp_l.get("stream_work_stats") and cp_l.get("stream_work_stats"):
+                        entry["decoded_to_input_ratio_baseline"] = bp_l["stream_work_stats"]["decoded_to_input_ratio"]
+                        entry["decoded_to_input_ratio_candidate"] = cp_l["stream_work_stats"]["decoded_to_input_ratio"]
+                        entry["decoded_to_input_ratio_delta"] = round(
+                            cp_l["stream_work_stats"]["decoded_to_input_ratio"]
+                            - bp_l["stream_work_stats"]["decoded_to_input_ratio"], 3
+                        )
+                    pat_cmp[pat] = entry
+            if pat_cmp:
+                paired["modes"][mode]["by_speech_pattern"] = pat_cmp
 
     return {
         "paired": paired,
@@ -518,6 +574,12 @@ def render_markdown(summary: dict[str, Any]) -> str:
             f"| Decoded audio volume (decode + finalize s / amplification) | {vol['decoded_audio_sec']} + {vol['finalized_audio_sec']} = {vol['total_model_audio_sec']} s ({vol['audio_amplification_x']}x) | 1.0x (single pass) |",
             f"| Model calls (decode / finalize) | {vol['decode_calls']} / {vol['finalize_calls']} | n/a |",
             f"| Stream events (preview cuts / consolidations / VAD ms/s) | {vol['preview_cuts']} / {vol['consolidations']} / {vol['vad_ms_per_audio_sec']} | n/a |",
+        ]
+    sw = lv.get("stream_work_stats")
+    if sw:
+        lines += [
+            f"| `[stream-work]` decoded/input sample ratio | {sw['decoded_to_input_ratio']}x ({sw['decoded_samples']} / {sw['input_samples']}) | n/a |",
+            f"| `[stream-work]` real decodes / cache hits / cuts / consolidations | {sw['decodes']} / {sw['cache_hits']} / {sw['cuts']} / {sw['consolidations']} | n/a |",
         ]
 
     lines += [

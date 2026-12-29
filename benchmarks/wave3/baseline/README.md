@@ -52,6 +52,44 @@ uv run --offline --link-mode=copy --with numpy,whisper-normalizer,cn2an,zhconv p
 python -I -m unittest discover -s benchmarks/wave3/baseline -p "test_*.py" -v
 ```
 
+## Paired Candidate Runs (`SAYIT_STREAM_WORK_STATS=1` & `SAYIT_ASR_THREADS=2/3/4`)
+
+Note on inference counting: the stock `sensevoice-runner`'s `decodes` field actually reports `stats.ticks` (worker loop iterations including VAD-only ticks and cache hits), not real model inference calls. Both:
+1. Our `build_runner.py` `CountingDecoder` wrapper (`decode_calls`, `decoded_audio_sec`, `finalize_calls`, `finalized_audio_sec`, `audio_amplification_x`), and
+2. Opt-in `SAYIT_STREAM_WORK_STATS=1` stderr lines (`[stream-work] input_samples=... decoded_samples=... decodes=... cache_hits=... cuts=... consolidations=...`, e.g. commits `c390666` instrumentation-only on `093a267` vs `c849499` preview candidate)
+
+measure true inference work. Passing `--stream-work-stats` to `run_baseline.py` sets `SAYIT_STREAM_WORK_STATS=1`, captures stderr to a temp file, parses `[stream-work]` lines into `stream_work_stats.jsonl`, and `score_baseline.py` automatically computes `decoded_samples / input_samples` overall and separately for pause-rich (`long_paused`) vs continuous (`long_continuous`) speech.
+
+```powershell
+# 1. Build matched isolated runners (e.g. c390666 baseline instrumentation vs c849499 preview candidate)
+python -I benchmarks/wave3/baseline/build_runner.py --rev c390666 --out-dir "$env:TEMP\sst-wave3-builds\c390666"
+python -I benchmarks/wave3/baseline/build_runner.py --rev c849499 --out-dir "$env:TEMP\sst-wave3-builds\c849499"
+
+# 2. Run paired live trials on the exact same fixed suite across SAYIT_ASR_THREADS = 2, 3, 4
+foreach ($t in 2, 3, 4) {
+    python -I benchmarks/wave3/baseline/run_baseline.py `
+        --assets "$env:TEMP\sst-asr-bench" `
+        --suite-dir "$env:TEMP\sst-wave3-baseline\suite" `
+        --runner-dir "$env:TEMP\sst-wave3-builds\c390666" `
+        --out-dir "$env:TEMP\sst-wave3-baseline\paired-c390666-t$t" `
+        --modes live --threads $t --stream-work-stats
+
+    python -I benchmarks/wave3/baseline/run_baseline.py `
+        --assets "$env:TEMP\sst-asr-bench" `
+        --suite-dir "$env:TEMP\sst-wave3-baseline\suite" `
+        --runner-dir "$env:TEMP\sst-wave3-builds\c849499" `
+        --out-dir "$env:TEMP\sst-wave3-baseline\paired-c849499-t$t" `
+        --modes live --threads $t --stream-work-stats
+
+    uv run --offline --link-mode=copy --with numpy,whisper-normalizer,cn2an,zhconv python -I `
+        benchmarks/wave3/baseline/score_baseline.py `
+        --suite-meta "$env:TEMP\sst-wave3-baseline\suite\suite_meta.json" `
+        --run-dir "$env:TEMP\sst-wave3-baseline\paired-c390666-t$t" `
+        --candidate-dir "$env:TEMP\sst-wave3-baseline\paired-c849499-t$t" `
+        --json-out "$env:TEMP\sst-wave3-baseline\paired-diff-t$t.json"
+}
+```
+
 ## Limits
 
 - Runner feeds 200 ms frames with immediate `request_finish` (tail silence is baked into clips). It excludes Windows native WASAPI 30 ms direct-capture overhead, first-packet discontinuity handling, Tauri IPC / WebView2, hotkey/overlay paint, AI polish, and paste insertion.
