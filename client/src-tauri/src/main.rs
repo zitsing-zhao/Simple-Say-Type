@@ -18,6 +18,8 @@ mod path_guard;
 mod ipc_body;
 mod platform;
 mod runtime;
+#[cfg(windows)]
+mod lifecycle_probe;
 
 use storage::Storage;
 use window::WindowState;
@@ -702,7 +704,7 @@ fn main() {
             .expect("main window configuration")
             .create = false;
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // 单实例锁：必须作为第一个插件注册。第二次启动时不新开进程，
         // 而是唤起已有窗口，避免两个客户端同时收全局热键、各插一份文本。
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -714,7 +716,10 @@ fn main() {
                 return;
             }
             runtime::open_settings(app, args.iter().any(|a| a == "--open-about"));
-        }))
+        }));
+    #[cfg(windows)]
+    let builder = lifecycle_probe::configure(builder, &context);
+    builder
         .manage(mode)
         .manage(storage)
         .manage(window_state)

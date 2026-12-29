@@ -63,6 +63,10 @@ pub fn open_settings(app: &AppHandle, about: bool) {
 }
 
 fn show(window: &tauri::WebviewWindow, about: bool) {
+    #[cfg(windows)]
+    if crate::lifecycle_probe::enabled() {
+        return; // Exercise creation without activating the test window.
+    }
     crate::window::show_main_window(window);
     if about {
         let _ = window.emit("open-about", ());
