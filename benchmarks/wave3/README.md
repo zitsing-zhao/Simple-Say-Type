@@ -8,6 +8,7 @@ Start here. Some files below were written before later results and are kept uned
 |---|---|
 | [`baseline/ROUND2_323AF62_COMPARISON.md`](baseline/ROUND2_323AF62_COMPARISON.md) | Preview scheduling `323af62` against `093a267`, shipped in 0.4.0-alpha.3 |
 | [`heldout/REPAIR_EVAL.md`](heldout/REPAIR_EVAL.md) | Latin repair on 44 unseen clips: no error or term gain. **Not in the app** |
+| [`models/RESULTS.md`](models/RESULTS.md) | SenseVoice, Fun-ASR Nano and Parakeet, CPU only, on the Alpha 2.1 code (`093a267`) |
 
 `baseline/ROUND2_COMPARISON.md` measures the earlier `d3f3378`. `baseline/RESULTS.md` is the `093a267` baseline.
 
@@ -30,3 +31,9 @@ Start here. Some files below were written before later results and are kept uned
   code clips: 0 of 24 observations started a second pass (14 had no time, 10 had no suspect word).
 - "Not compiled or run yet" in `repair/PROBE.md` is out of date: `REPAIR_EVAL.md` reports the build, tests and runs.
 - The held-out audio and transcripts are in a local vault outside Git; only hashes and totals are here.
+
+## Model comparison (no model changed)
+
+`models/RESULTS.md` is a CPU-only baseline on `093a267` (0.4.0-alpha.2.1), so it does not include the Alpha 3 preview
+scheduling. It uses development fixtures, not the held-out set, and simulated 200 ms frames. Alpha 3 adds, bundles,
+downloads and switches no model.
