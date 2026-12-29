@@ -15,7 +15,7 @@ for a in ("--key-file", "--clips", "--out"):
     ap.add_argument(a, required=True)
 ap.add_argument("--host", default="wss://ap-southeast-1.maas.qwencloudapi.com", help="QwenCloud, Singapore; keys belong to one region")
 ap.add_argument("--model", default="qwen-audio-3.1-asr-flash-streaming")
-ap.add_argument("--params", default="{}", help="more run-task parameters as JSON, e.g. {\\"disfluency_removal_enabled\\": true}")
+ap.add_argument("--params", default="{}", help="more run-task parameters as one JSON object")
 ap.add_argument("--workers", type=int, default=4)
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--seconds", type=float, default=900, help="most audio seconds to send in this run")
