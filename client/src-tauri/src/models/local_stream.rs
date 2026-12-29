@@ -244,6 +244,9 @@ struct Progress {
     vad_time: Duration,
     /// 真正送进模型的次数（复用缓存的不算）。用来判断这一轮的耗时是不是识别花的。
     decodes: u32,
+    /// 成功的 decode 输入总量（含重复区间和收尾，不含 finalize 内部补标点）。
+    decoded_samples: u64,
+    cache_hits: u32,
     /// 上一次预览识别超过了预算：下一轮到停顿处就切预览。
     over_budget: bool,
     /// 预览切了几刀、停顿时补了几次整块识别。收尾日志里看它们有没有生效。
@@ -276,10 +279,12 @@ impl Progress {
         cancel: Option<&CancelToken>,
     ) -> Result<DecodeOutput, String> {
         if let Some((_, out)) = self.cache.iter().find(|(r, _)| *r == range) {
+            self.cache_hits += 1;
             return Ok(out.clone());
         }
         let out = decoder.decode(&region[range.start - base..range.end - base], cancel)?;
         self.decodes += 1;
+        self.decoded_samples += range.len() as u64;
         let committed_at = self.committed_at;
         self.cache.retain(|(r, _)| r.end > committed_at);
         if self.cache.len() >= CACHE_CAP {
@@ -714,6 +719,16 @@ fn worker_loop_with_stats(
     stats.vad_ms = progress.vad_time.as_millis();
     stats.preview_cuts = progress.preview_cuts;
     stats.consolidations = progress.consolidations;
+    // 独立 runner 的 diag 是空实现。按会话顺序输出计数，不带音频、文字或路径。
+    if std::env::var_os("SAYIT_STREAM_WORK_STATS").is_some() {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "[stream-work] input_samples={} decoded_samples={} decodes={} cache_hits={} cuts={} consolidations={}",
+            total_len, progress.decoded_samples, progress.decodes, progress.cache_hits,
+            stats.preview_cuts, stats.consolidations
+        );
+    }
     diag::log(
         "local/stream",
         "finish",
@@ -1074,6 +1089,8 @@ mod tests {
         // 松键时音频没变：最终结果直接复用，不再识别
         let text = finish(&mut p, &mut d, &audio);
         assert_eq!(d.calls.len(), 1, "音频没变时最终结果应复用临时识别");
+        assert_eq!((p.decodes, p.cache_hits), (1, 1));
+        assert_eq!(p.decoded_samples, d.calls[0] as u64);
         assert_eq!(Some(text), shown);
     }
 
