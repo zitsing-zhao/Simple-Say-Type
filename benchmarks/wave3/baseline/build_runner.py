@@ -48,6 +48,10 @@ COUNTING_DECODER_SNIPPET = """
         pub struct AudioVolume {
             pub decode_calls: std::sync::atomic::AtomicU32,
             pub decoded_samples: std::sync::atomic::AtomicUsize,
+            pub decode_ok_calls: std::sync::atomic::AtomicU32,
+            pub decode_ok_samples: std::sync::atomic::AtomicUsize,
+            pub decode_err_calls: std::sync::atomic::AtomicU32,
+            pub decode_err_samples: std::sync::atomic::AtomicUsize,
             pub finalize_calls: std::sync::atomic::AtomicU32,
             pub finalized_samples: std::sync::atomic::AtomicUsize,
         }
@@ -60,9 +64,18 @@ COUNTING_DECODER_SNIPPET = """
             fn decode(&mut self, samples: &[f32], cancel: Option<&CancelToken>) -> Result<DecodeOutput, String> {
                 self.vol.decode_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.vol.decoded_samples.fetch_add(samples.len(), std::sync::atomic::Ordering::Relaxed);
-                self.inner.decode(samples, cancel)
+                let res = self.inner.decode(samples, cancel);
+                if res.is_ok() {
+                    self.vol.decode_ok_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.vol.decode_ok_samples.fetch_add(samples.len(), std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    self.vol.decode_err_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.vol.decode_err_samples.fetch_add(samples.len(), std::sync::atomic::Ordering::Relaxed);
+                }
+                res
             }
             fn is_auto_language(&self) -> bool { self.inner.is_auto_language() }
+__EARLY_PREVIEW_CUTS_FORWARD__
             fn finalize(&mut self, samples: &[f32], text: String, cancel: Option<&CancelToken>) -> Result<String, String> {
                 self.vol.finalize_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.vol.finalized_samples.fetch_add(samples.len(), std::sync::atomic::Ordering::Relaxed);
@@ -83,6 +96,10 @@ COUNTING_DECODER_SNIPPET = """
             pub lag_ms_max: u128,
             pub decode_calls: u32,
             pub decoded_audio_sec: f64,
+            pub decode_ok_calls: u32,
+            pub decode_ok_audio_sec: f64,
+            pub decode_err_calls: u32,
+            pub decode_err_audio_sec: f64,
             pub finalize_calls: u32,
             pub finalized_audio_sec: f64,
         }
@@ -123,6 +140,10 @@ COUNTING_DECODER_SNIPPET = """
                 lag_ms_max: stats.lag_ms_max,
                 decode_calls: vol.decode_calls.load(std::sync::atomic::Ordering::Relaxed),
                 decoded_audio_sec: vol.decoded_samples.load(std::sync::atomic::Ordering::Relaxed) as f64 / SR as f64,
+                decode_ok_calls: vol.decode_ok_calls.load(std::sync::atomic::Ordering::Relaxed),
+                decode_ok_audio_sec: vol.decode_ok_samples.load(std::sync::atomic::Ordering::Relaxed) as f64 / SR as f64,
+                decode_err_calls: vol.decode_err_calls.load(std::sync::atomic::Ordering::Relaxed),
+                decode_err_audio_sec: vol.decode_err_samples.load(std::sync::atomic::Ordering::Relaxed) as f64 / SR as f64,
                 finalize_calls: vol.finalize_calls.load(std::sync::atomic::Ordering::Relaxed),
                 finalized_audio_sec: vol.finalized_samples.load(std::sync::atomic::Ordering::Relaxed) as f64 / SR as f64,
             }
@@ -130,7 +151,7 @@ COUNTING_DECODER_SNIPPET = """
 """
 
 
-def instrument_main_rs(main_rs: Path) -> None:
+def instrument_main_rs(main_rs: Path, has_early_preview_cuts: bool) -> None:
     src = main_rs.read_text("utf-8").replace("\r\n", "\n")
     old_live_block_start = "        pub struct Live { pub text: String, pub partials: Vec<(f64, String)>, pub final_ms: f64, pub decodes: u32 }"
     old_live_block_end = "            Live { text, partials, final_ms, decodes: stats.ticks }\n        }"
@@ -138,7 +159,13 @@ def instrument_main_rs(main_rs: Path) -> None:
     i1 = src.find(old_live_block_end)
     if i0 < 0 or i1 < 0:
         raise RuntimeError("Unexpected sensevoice-runner/src/main.rs layout (Live block)")
-    src = src[:i0] + COUNTING_DECODER_SNIPPET.strip("\n") + src[i1 + len(old_live_block_end):]
+    forward_line = (
+        "            fn early_preview_cuts(&self) -> bool { self.inner.early_preview_cuts() }"
+        if has_early_preview_cuts
+        else ""
+    )
+    snippet = COUNTING_DECODER_SNIPPET.replace("__EARLY_PREVIEW_CUTS_FORWARD__", forward_line).strip("\n")
+    src = src[:i0] + snippet + src[i1 + len(old_live_block_end):]
 
     old_out = (
         '                out.line(format!("{{\\"id\\":{},\\"sec\\":{:.3},\\"text\\":{},\\"final_ms\\":{:.1},\\"cpu_ms\\":{cpu:.1},\\"partials\\":[{}],{}}}",\n'
@@ -147,11 +174,13 @@ def instrument_main_rs(main_rs: Path) -> None:
     new_out = (
         '                out.line(format!("{{\\"id\\":{},\\"sec\\":{:.3},\\"text\\":{},\\"final_ms\\":{:.1},\\"cpu_ms\\":{cpu:.1},'
         '\\"ticks\\":{},\\"vad_ms\\":{},\\"preview_cuts\\":{},\\"consolidations\\":{},\\"tick_ms_max\\":{},\\"lag_ms_max\\":{},'
-        '\\"decode_calls\\":{},\\"decoded_audio_sec\\":{:.3},\\"finalize_calls\\":{},\\"finalized_audio_sec\\":{:.3},'
+        '\\"decode_calls\\":{},\\"decoded_audio_sec\\":{:.3},\\"decode_ok_calls\\":{},\\"decode_ok_audio_sec\\":{:.3},'
+        '\\"decode_err_calls\\":{},\\"decode_err_audio_sec\\":{:.3},\\"finalize_calls\\":{},\\"finalized_audio_sec\\":{:.3},'
         '\\"partials\\":[{}],{}}}",\n'
         '                    esc(&it.id), pcm.len() as f64 / SR as f64, esc(&r.text), r.final_ms,\n'
         '                    r.ticks, r.vad_ms, r.preview_cuts, r.consolidations, r.tick_ms_max, r.lag_ms_max,\n'
-        '                    r.decode_calls, r.decoded_audio_sec, r.finalize_calls, r.finalized_audio_sec,\n'
+        '                    r.decode_calls, r.decoded_audio_sec, r.decode_ok_calls, r.decode_ok_audio_sec,\n'
+        '                    r.decode_err_calls, r.decode_err_audio_sec, r.finalize_calls, r.finalized_audio_sec,\n'
         '                    p.join(","), mem_json()));'
     )
     if src.count(old_out) != 1:
@@ -229,8 +258,10 @@ def main() -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
 
     source_hashes = extract_tree(commit, tree_dir, args.from_worktree)
+    local_stream_src = (tree_dir / "client/src-tauri/src/models/local_stream.rs").read_text("utf-8")
+    has_early_preview_cuts = "fn early_preview_cuts(&self) -> bool" in local_stream_src
     if not args.stock_main:
-        instrument_main_rs(tree_dir / RUNNER_REL / "src" / "main.rs")
+        instrument_main_rs(tree_dir / RUNNER_REL / "src" / "main.rs", has_early_preview_cuts=has_early_preview_cuts)
 
     env = find_vs_build_env()
     cmd = [
@@ -270,6 +301,8 @@ def main() -> None:
         "commit": commit,
         "from_worktree": args.from_worktree,
         "instrumented_counting_decoder": not args.stock_main,
+        "has_early_preview_cuts": has_early_preview_cuts,
+        "forwards_early_preview_cuts": (not args.stock_main) and has_early_preview_cuts,
         "source_sha256": source_hashes,
         "binary_and_dll_sha256": bin_hashes,
         "dll_bundle_sha256": sha256(b"".join((bin_dir / d.name).read_bytes() for d in dlls)).hexdigest(),

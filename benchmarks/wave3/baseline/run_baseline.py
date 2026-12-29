@@ -104,10 +104,11 @@ def run_trial(
     max_other_cpu: float = 35.0,
     max_sustained_other_cpu: float = 20.0,
     stream_work_stats: bool = False,
+    dll_dir: Path | None = None,
 ) -> tuple[list[dict], dict]:
     preflight_cpu, idle_mb = wait_for_idle(max_preflight_cpu=max_preflight_cpu)
     runner_exe = runner_bin_dir / "sensevoice-runner.exe"
-    dlls = sorted(runner_bin_dir.glob("*.dll"))
+    dlls = sorted((dll_dir or runner_bin_dir).glob("*.dll"))
     if not runner_exe.is_file() or not dlls:
         raise SystemExit(f"Missing runner binary or DLLs in {runner_bin_dir}")
 
@@ -231,6 +232,7 @@ def main() -> None:
     ap.add_argument("--assets", type=Path, required=True, help="sst-asr-bench root containing models/")
     ap.add_argument("--suite-dir", type=Path, required=True, help="Prepared suite directory")
     ap.add_argument("--runner-dir", type=Path, required=True, help="Isolated build dir containing bin/ and build_manifest.json")
+    ap.add_argument("--pin-dlls-from", type=Path, help="Optional bin/ dir to pin identical engine DLLs across paired runs")
     ap.add_argument("--out-dir", type=Path, required=True, help="Fresh output directory outside the repo")
     ap.add_argument("--modes", default="offline,live,memory", help="Comma-separated modes to run")
     ap.add_argument("--memory-runs", type=int, default=3)
@@ -246,6 +248,11 @@ def main() -> None:
     suite_dir = args.suite_dir.resolve()
     runner_dir = args.runner_dir.resolve()
     bin_dir = runner_dir / "bin"
+    dll_dir = args.pin_dlls_from.resolve() if args.pin_dlls_from else bin_dir
+    if (dll_dir / "bin").is_dir() and not list(dll_dir.glob("*.dll")):
+        dll_dir = dll_dir / "bin"
+    pinned_dlls = sorted(dll_dir.glob("*.dll"))
+    dll_bundle_sha256 = sha256(b"".join(d.read_bytes() for d in pinned_dlls)).hexdigest() if pinned_dlls else None
 
     build_manifest_path = runner_dir / "build_manifest.json"
     build_manifest = json.loads(build_manifest_path.read_text("utf-8")) if build_manifest_path.is_file() else {}
@@ -258,6 +265,7 @@ def main() -> None:
         rows, diag = run_trial(
             models_dir, bin_dir, "offline", suite_dir / "suite.tsv",
             threads=args.threads, max_preflight_cpu=args.max_preflight_cpu, max_other_cpu=args.max_other_cpu,
+            dll_dir=dll_dir,
         )
         (out_dir / "offline.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", "utf-8")
         trials_diag.append(diag)
@@ -266,13 +274,11 @@ def main() -> None:
         rows, diag = run_trial(
             models_dir, bin_dir, "live", suite_dir / "suite.tsv",
             threads=args.threads, max_preflight_cpu=args.max_preflight_cpu, max_other_cpu=args.max_other_cpu,
-            stream_work_stats=args.stream_work_stats,
+            stream_work_stats=args.stream_work_stats, dll_dir=dll_dir,
         )
         (out_dir / "live.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", "utf-8")
         sw = diag.pop("_stream_work_stats", [])
         if sw:
-            # live mode runs one untimed offline warm-up before the live loop; if [stream-work]
-            # lines match len(rows) align 1:1 with clip IDs.
             if len(sw) == len(rows):
                 sw = [{"id": r["id"], **s} for r, s in zip(rows, sw)]
             (out_dir / "stream_work_stats.jsonl").write_text(
@@ -285,6 +291,7 @@ def main() -> None:
             rows, diag = run_trial(
                 models_dir, bin_dir, "memory", suite_dir / "memory.tsv",
                 threads=args.threads, max_preflight_cpu=args.max_preflight_cpu, max_other_cpu=args.max_other_cpu,
+                dll_dir=dll_dir,
             )
             diag["run_index"] = k
             (out_dir / f"memory-{k}.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", "utf-8")
@@ -304,6 +311,7 @@ def main() -> None:
             "".join(it["wav_sha256"] for it in suite_meta["items"]).encode("utf-8")
         ).hexdigest(),
         "build_manifest": build_manifest,
+        "runtime_dll_bundle_sha256": dll_bundle_sha256,
         "trials": trials_diag,
     }
     (out_dir / "run_meta.json").write_text(json.dumps(run_meta, indent=2), "utf-8")

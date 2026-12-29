@@ -97,7 +97,7 @@ class Wave3BaselineScoringTests(unittest.TestCase):
 
             s = sb.score_run(suite_meta, base_dir)
             self.assertEqual(s["overall"]["live"]["n"], 2)
-            self.assertEqual(s["overall"]["live"]["decoded_audio_volume"]["audio_amplification_x"], 3.2)
+            self.assertEqual(s["overall"]["live"]["decoded_audio_volume"]["decode_audio_amplification_x"], 2.2)
             self.assertEqual(s["technical_terms"]["live"]["exact_case_word"], 1)  # API only
 
             cmp = sb.paired_compare(suite_meta, base_dir, cand_dir)
@@ -107,7 +107,7 @@ class Wave3BaselineScoringTests(unittest.TestCase):
             self.assertEqual(pm["better_worse_same"], [1, 0, 1])
             self.assertLess(pm["error_delta_pct"], 0.0)
             self.assertLess(pm["cpu_ms_per_audio_sec_delta"], 0.0)
-            self.assertLess(pm["audio_amplification_delta_x"], 0.0)
+            self.assertLess(pm["decode_audio_amplification_delta_x"], 0.0)
 
     def test_stream_work_stats_parsing_and_paused_vs_continuous_paired(self) -> None:
         stderr_sample = (

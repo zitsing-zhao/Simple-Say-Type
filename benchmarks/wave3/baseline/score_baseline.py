@@ -246,16 +246,23 @@ def score_run(suite_meta: dict, run_dir: Path) -> dict[str, Any]:
                 dec_calls = sum(int(r.get("decode_calls", 0)) for r in live_sub)
                 fin_calls = sum(int(r.get("finalize_calls", 0)) for r in live_sub)
                 vol = {
-                    "decode_calls": dec_calls,
-                    "finalize_calls": fin_calls,
-                    "decoded_audio_sec": round(dec_sec, 2),
-                    "finalized_audio_sec": round(fin_sec, 2),
-                    "total_model_audio_sec": round(dec_sec + fin_sec, 2),
-                    "audio_amplification_x": round((dec_sec + fin_sec) / max(1e-6, live_sec), 2),
+                    "decode_attempted_calls": dec_calls,
+                    "decode_attempted_audio_sec": round(dec_sec, 2),
+                    "decode_audio_amplification_x": round(dec_sec / max(1e-6, live_sec), 2),
+                    "finalize_calls_non_inference_sv": fin_calls,
+                    "finalize_span_sec_non_inference_sv": round(fin_sec, 2),
                     "preview_cuts": sum(int(r.get("preview_cuts", 0)) for r in live_sub),
                     "consolidations": sum(int(r.get("consolidations", 0)) for r in live_sub),
                     "vad_ms_per_audio_sec": round(sum(float(r.get("vad_ms", 0.0)) for r in live_sub) / max(1e-6, live_sec), 2),
                 }
+                if "decode_ok_calls" in live_sub[0]:
+                    ok_sec = sum(float(r.get("decode_ok_audio_sec", 0.0)) for r in live_sub)
+                    err_sec = sum(float(r.get("decode_err_audio_sec", 0.0)) for r in live_sub)
+                    vol["decode_ok_calls"] = sum(int(r.get("decode_ok_calls", 0)) for r in live_sub)
+                    vol["decode_ok_audio_sec"] = round(ok_sec, 2)
+                    vol["decode_ok_amplification_x"] = round(ok_sec / max(1e-6, live_sec), 2)
+                    vol["decode_err_calls"] = sum(int(r.get("decode_err_calls", 0)) for r in live_sub)
+                    vol["decode_err_audio_sec"] = round(err_sec, 2)
 
             out["live"] = {
                 "n": len(live_sub),
@@ -297,6 +304,11 @@ def score_run(suite_meta: dict, run_dir: Path) -> dict[str, Any]:
                         "input_samples": (in_s := sum(int(sw_rows[cid].get("input_samples", 0)) for cid in cids if cid in sw_rows)),
                         "decoded_samples": (dec_s := sum(int(sw_rows[cid].get("decoded_samples", 0)) for cid in cids if cid in sw_rows)),
                         "decoded_to_input_ratio": round(dec_s / max(1, in_s), 3),
+                        "attempted_decodes": sum(int(sw_rows[cid].get("attempted_decodes", sw_rows[cid].get("decodes", 0))) for cid in cids if cid in sw_rows),
+                        "attempted_samples": (att_s := sum(int(sw_rows[cid].get("attempted_samples", sw_rows[cid].get("decoded_samples", 0))) for cid in cids if cid in sw_rows)),
+                        "attempted_to_input_ratio": round(att_s / max(1, in_s), 3),
+                        "aborted_decodes": sum(int(sw_rows[cid].get("aborted_decodes", 0)) for cid in cids if cid in sw_rows),
+                        "aborted_samples": sum(int(sw_rows[cid].get("aborted_samples", 0)) for cid in cids if cid in sw_rows),
                         "decodes": sum(int(sw_rows[cid].get("decodes", 0)) for cid in cids if cid in sw_rows),
                         "cache_hits": sum(int(sw_rows[cid].get("cache_hits", 0)) for cid in cids if cid in sw_rows),
                         "cuts": sum(int(sw_rows[cid].get("cuts", 0)) for cid in cids if cid in sw_rows),
@@ -459,9 +471,9 @@ def paired_compare(suite_meta: dict, base_dir: Path, cand_dir: Path) -> dict[str
                 (cl["first_caption_from_onset_ms"]["p50"] or 0) - (bl["first_caption_from_onset_ms"]["p50"] or 0), 1
             )
             if bl.get("decoded_audio_volume") and cl.get("decoded_audio_volume"):
-                paired["modes"][mode]["audio_amplification_delta_x"] = round(
-                    cl["decoded_audio_volume"]["audio_amplification_x"]
-                    - bl["decoded_audio_volume"]["audio_amplification_x"], 2
+                paired["modes"][mode]["decode_audio_amplification_delta_x"] = round(
+                    cl["decoded_audio_volume"]["decode_audio_amplification_x"]
+                    - bl["decoded_audio_volume"]["decode_audio_amplification_x"], 2
                 )
             if bl.get("stream_work_stats") and cl.get("stream_work_stats"):
                 paired["modes"][mode]["decoded_to_input_ratio_baseline"] = bl["stream_work_stats"]["decoded_to_input_ratio"]
@@ -571,15 +583,15 @@ def render_markdown(summary: dict[str, Any]) -> str:
     vol = lv.get("decoded_audio_volume", {})
     if vol:
         lines += [
-            f"| Decoded audio volume (decode + finalize s / amplification) | {vol['decoded_audio_sec']} + {vol['finalized_audio_sec']} = {vol['total_model_audio_sec']} s ({vol['audio_amplification_x']}x) | 1.0x (single pass) |",
-            f"| Model calls (decode / finalize) | {vol['decode_calls']} / {vol['finalize_calls']} | n/a |",
+            f"| Decode attempted audio volume / amplification | {vol['decode_attempted_audio_sec']} s ({vol['decode_audio_amplification_x']}x) | 1.0x (single pass) |",
+            f"| Decode calls attempted (finalize calls non-inference SV) | {vol['decode_attempted_calls']} ({vol['finalize_calls_non_inference_sv']}) | n/a |",
             f"| Stream events (preview cuts / consolidations / VAD ms/s) | {vol['preview_cuts']} / {vol['consolidations']} / {vol['vad_ms_per_audio_sec']} | n/a |",
         ]
     sw = lv.get("stream_work_stats")
     if sw:
         lines += [
-            f"| `[stream-work]` decoded/input sample ratio | {sw['decoded_to_input_ratio']}x ({sw['decoded_samples']} / {sw['input_samples']}) | n/a |",
-            f"| `[stream-work]` real decodes / cache hits / cuts / consolidations | {sw['decodes']} / {sw['cache_hits']} / {sw['cuts']} / {sw['consolidations']} | n/a |",
+            f"| `[stream-work]` successful / attempted ratio | {sw['decoded_to_input_ratio']}x / {sw['attempted_to_input_ratio']}x | n/a |",
+            f"| `[stream-work]` decodes (ok/att/aborted) / cache hits / cuts / consolidations | {sw['decodes']}/{sw['attempted_decodes']}/{sw['aborted_decodes']} / {sw['cache_hits']} / {sw['cuts']} / {sw['consolidations']} | n/a |",
         ]
 
     lines += [
@@ -606,7 +618,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
             f"{fn.get('p50')} / {fn.get('p95')} | "
             f"{bl.get('caption_frequency', {}).get('partials_per_audio_sec')} | "
             f"{bl.get('caption_instability', {}).get('non_monotonic_rate_pct')}% | "
-            f"{bv.get('audio_amplification_x', 'n/a')}x | "
+            f"{bv.get('decode_audio_amplification_x', 'n/a')}x | "
             f"{bl.get('memory_post_clip_mib', {}).get('private_median')} |"
         )
 
@@ -631,7 +643,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
             f"{gl.get('error_pct')}% / {go.get('error_pct')}% | "
             f"{gl.get('cpu_ms_per_audio_sec')} | "
             f"{gf.get('p50')} / {gf.get('p95')} | "
-            f"{gv.get('audio_amplification_x', 'n/a')}x |"
+            f"{gv.get('decode_audio_amplification_x', 'n/a')}x |"
         )
 
     tt = summary.get("technical_terms", {})
