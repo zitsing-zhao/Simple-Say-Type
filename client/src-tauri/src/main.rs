@@ -866,6 +866,8 @@ fn main() {
         ))
         .invoke_handler(tauri::generate_handler![
             runtime::runtime_mode,
+            #[cfg(windows)]
+            recorder::ai::recorder_quota_warning,
             // Store
             commands::storage::store_get,
             commands::storage::store_set,
