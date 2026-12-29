@@ -9,6 +9,27 @@ use crate::commands::audio_mute::{capture_endpoints_with_ids, CaptureEndpoint};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
+// Disjoint namespaces: even a stale page stop, reload or eviction cannot
+// address an opening or live recorder session.
+pub(super) static RECORDER: Registry = Registry::new();
+
+pub(crate) fn open_recorder(
+    device_uid: Option<String>,
+    stream: u64,
+    listener: impl Fn(super::CaptureEvent) + Send + 'static,
+) -> Result<NativeCaptureInfo, String> {
+    RECORDER.start_recorder(
+        Wasapi { target: Target::from_request(device_uid) },
+        Box::new(listener),
+        Box::new(move |pcm| crate::models::local_stream::feed_native(stream, pcm)),
+        Timing::default(),
+    )
+}
+
+pub(crate) fn stop_recorder(id: u64) -> Option<NativeCaptureStats> {
+    RECORDER.stop(id)
+}
+
 static REGISTRY: Registry = Registry::new();
 
 pub fn list_devices() -> Result<Vec<NativeInputDevice>, String> {

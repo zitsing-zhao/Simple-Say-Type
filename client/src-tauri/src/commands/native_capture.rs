@@ -24,6 +24,8 @@ mod engine;
 mod pipeline;
 #[cfg(windows)]
 mod wasapi;
+#[cfg(windows)]
+pub(crate) use {engine::CaptureEvent, wasapi::{open_recorder, stop_recorder}};
 
 /// 一个输入设备。`uid` 是 CoreAudio 的设备 UID（Windows 上是 WASAPI 端点 ID），重启、重新插拔后不变，设置里存的就是它。
 #[derive(Debug, Clone, Serialize)]
