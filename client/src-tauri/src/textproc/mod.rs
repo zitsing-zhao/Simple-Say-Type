@@ -1,7 +1,6 @@
 //! Text rules shared by dictation and voice edit: pure functions, no I/O, no async, no logging.
 //! Ported from the TypeScript originals and held to them by golden vectors.
 //! See docs/WAVE4_ARCHITECTURE.md. Signatures are fixed; changes go through the supervisor.
-#![allow(dead_code)] // Wave 4 modules land separately; remove when connected.
 
 mod chinese_script;
 mod context;
