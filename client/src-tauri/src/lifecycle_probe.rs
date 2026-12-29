@@ -37,6 +37,13 @@ fn serve(app: AppHandle, dir: &std::path::Path) {
             continue;
         }
         match cmd.as_str() {
+            #[cfg(sst_e2e)]
+            "wave4-mode" if crate::e2e::enabled() => {
+                let mode = crate::runtime::runtime_mode(app.state::<crate::runtime::Mode>());
+                let registered = app.try_state::<crate::recorder::RecorderHandle>().is_some();
+                std::fs::write(&response, format!("{mode} {}", registered as u8)).unwrap();
+                continue;
+            }
             "open" => {
                 crate::runtime::open_settings(&app, false);
                 crate::runtime::open_settings(&app, true);

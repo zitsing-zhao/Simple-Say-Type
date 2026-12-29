@@ -149,6 +149,31 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    fn wav_through_engine_reports_a_gap_to_the_recorder() {
+        use crate::commands::native_capture::CaptureEvent;
+        static REG: Registry = Registry::new();
+        let (tx, lost) = mpsc::channel();
+        let wav = Wav { samples: vec![0.25; 960], gap: Duration::from_millis(850) };
+        let info = REG
+            .start_recorder(
+                wav,
+                Box::new(move |event| {
+                    if matches!(event, CaptureEvent::Lost) {
+                        let _ = tx.send(());
+                    }
+                }),
+                Box::new(|_| Ok(true)),
+                Timing::default(),
+            )
+            .unwrap();
+        let reported = lost.recv_timeout(Duration::from_secs(3));
+        let stats = REG.stop(info.session_id).unwrap();
+        assert!(reported.is_ok());
+        assert_eq!(stats.errors.len(), 1);
+        assert!(stats.callbacks >= 2);
+    }
+
+    #[test]
     fn wav_through_engine_resamples_pads_and_drains() {
         static REG: Registry = Registry::new();
         let mut bytes = b"RIFF\x64\x01\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x40\x01\0\0".to_vec();
