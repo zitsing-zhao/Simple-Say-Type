@@ -15,6 +15,7 @@ use std::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
 const MOVED: &str = "The selection moved, so nothing was replaced. Press Ctrl + C to copy.";
+const NO_WINDOW: &str = "No active window. Please try again.";
 const FOCUS: &str =
     "You moved to another window or field, so nothing was typed. Press Ctrl + C to copy.";
 const FALLBACK: &str =
@@ -33,7 +34,13 @@ fn read(edit: bool) -> Result<AppContext, &'static str> {
 }
 
 pub(super) fn initial(edit: bool, rules: &impl TextRules) -> Result<AppContext, &'static str> {
-    let mut ctx = read(edit)?;
+    let mut ctx = match read(edit) {
+        Ok(ctx) => ctx,
+        // A busy program must not cost a dictation. `check` looks again before anything is typed,
+        // and refuses a password field or another window then.
+        Err(_) if !edit => foreground().ok_or(NO_WINDOW)?,
+        Err(e) => return Err(e),
+    };
     if edit
         && !ctx.is_password
         && ctx
@@ -52,7 +59,7 @@ pub(super) fn initial(edit: bool, rules: &impl TextRules) -> Result<AppContext, 
         return Err("Password fields are skipped");
     }
     if ctx.hwnd.is_empty() || ctx.hwnd == "0" {
-        return Err("No active window. Please try again.");
+        return Err(NO_WINDOW);
     }
     ctx.text_context = if edit {
         Some(rules.selection(ctx.text_context.as_ref().ok_or(SELECT)?)?)
@@ -60,6 +67,20 @@ pub(super) fn initial(edit: bool, rules: &impl TextRules) -> Result<AppContext, 
         None
     };
     Ok(ctx)
+}
+
+/// Only what Windows answers without asking the program itself.
+fn foreground() -> Option<AppContext> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let hwnd = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    (tid != 0).then(|| AppContext {
+        hwnd: (hwnd.0 as isize).to_string(),
+        pid,
+        tid,
+        ..Default::default()
+    })
 }
 
 fn held() -> bool {

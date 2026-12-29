@@ -1,6 +1,5 @@
 //! Native overlay window (Direct2D/DirectWrite in software). Implements `recorder::overlay_api::Overlay`.
 //! See docs/WAVE4_ARCHITECTURE.md.
-#![allow(dead_code)] // The recorder and overlay land independently.
 
 mod canvas;
 mod draw;

@@ -33,6 +33,21 @@ pub fn runtime_mode(mode: tauri::State<Mode>) -> &'static str {
     }
 }
 
+/// What the switch in Settings needs. `blocked` is live: it names the saved setting that will send
+/// the next start back to the classic recorder.
+#[tauri::command]
+pub fn runtime_status(mode: tauri::State<Mode>, storage: tauri::State<crate::storage::Storage>) -> serde_json::Value {
+    #[cfg(windows)]
+    let blocked = crate::recorder::eligibility(&storage).err();
+    #[cfg(not(windows))]
+    let blocked: Option<&str> = None;
+    serde_json::json!({
+        "mode": if *mode == Mode::Native { "native" } else { "classic" },
+        "enabled": storage.get("runtime.nativeEnabled", None).as_bool() == Some(true),
+        "blocked": blocked,
+    })
+}
+
 pub fn open_settings(app: &AppHandle, about: bool) {
     if *app.state::<Mode>() == Mode::Classic {
         if let Some(window) = app.get_webview_window("main") {

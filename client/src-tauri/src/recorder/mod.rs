@@ -1,8 +1,8 @@
 //! Native-only owner. Register the returned handle as Tauri managed state
 //! before installing shortcuts. Classic never registers one.
-#![allow(dead_code)] // Integration in main.rs belongs to the runtime owner.
 
 pub mod ai;
+mod mic;
 pub mod overlay_api;
 mod session;
 mod settings;

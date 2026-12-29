@@ -10,7 +10,10 @@ fn string(db: &Storage, k: &str, default: &str) -> String {
 }
 
 fn microphone(db: &Storage) -> Result<Option<String>, &'static str> {
-    let value = db.get("selectedMic", None);
+    // Set when the user turns this mode on. Before that only "system default" carries over:
+    // `selectedMic` holds a browser ID.
+    let own = db.get("runtime.nativeMic", None);
+    let value = if own.is_null() { db.get("selectedMic", None) } else { own };
     let id = value.as_str().ok_or("browser_mic")?.trim();
     if id.is_empty() || id == "default" {
         return Ok(None);
@@ -144,8 +147,11 @@ mod tests {
             db.set(key, &original).unwrap();
         }
         let id = "{0.0.1.00000000}.{01234567-89ab-cdef-0123-456789abcdef}";
-        db.set("selectedMic", &id.into()).unwrap();
+        db.set("selectedMic", &"browser-id".into()).unwrap();
+        db.set("runtime.nativeMic", &id.into()).unwrap();
         assert_eq!(eligibility(&db), Ok(()));
         assert_eq!(microphone(&db).unwrap().as_deref(), Some(id));
+        db.set("runtime.nativeMic", &"".into()).unwrap();
+        assert_eq!(microphone(&db), Ok(None));
     }
 }

@@ -19,8 +19,12 @@ static LAST: Mutex<Option<Value>> = Mutex::new(None);
 static LIMITS: Limits = Limits(Mutex::new([0; 2]));
 
 #[tauri::command]
-pub fn recorder_quota_warning() -> Option<Value> {
-    LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
+pub fn recorder_quota_warning(clear: bool) -> Option<Value> {
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if clear {
+        *last = None;
+    }
+    last.clone()
 }
 
 fn warn(app: &AppHandle, provider: &str, reason: &str) {

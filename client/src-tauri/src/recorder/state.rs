@@ -114,6 +114,8 @@ pub struct State {
     allow: Option<String>,
     card_busy: bool,
     overlay_failed: bool,
+    /// Kept across runs: the microphone is named only when it differs from the last one.
+    last_mic: String,
 }
 
 #[derive(Default)]
@@ -191,6 +193,7 @@ impl State {
         *self = Self {
             id: self.id,
             last_toggle: self.last_toggle,
+            last_mic: std::mem::take(&mut self.last_mic),
             ..Default::default()
         };
         vec![
@@ -235,6 +238,7 @@ impl State {
             ptt: press.is_none(),
             last_toggle: self.last_toggle,
             next: Some(now + 18000),
+            last_mic: std::mem::take(&mut self.last_mic),
             ..Default::default()
         };
         self.listening.mode = self.mode();
@@ -398,7 +402,10 @@ impl State {
                 return vec![Action::Open];
             }
             (Opening, Opened(mic)) => {
-                self.listening.mic_hint = (!mic.is_empty()).then_some(mic);
+                if mic != self.last_mic {
+                    self.listening.mic_hint = Some(mic.clone());
+                    self.last_mic = mic;
+                }
                 self.phase = Waiting;
                 self.next = Some(now + 1500);
                 if self.pending_stop {
@@ -685,6 +692,18 @@ mod tests {
         step(&mut s, Event::Key(DOWN), 2000);
         assert!(step(&mut s, Event::Report(5, Report::CardDone(true)), 2100).is_empty());
         assert_eq!(s.phase, Phase::Opening);
+    }
+
+    #[test]
+    fn a_microphone_is_named_only_when_it_changes() {
+        let mut s = State::default();
+        for (now, name, shown) in [(0, "A", true), (2000, "A", false), (4000, "B", true)] {
+            step(&mut s, Event::Key(DOWN), now);
+            report(&mut s, Report::Opened(name.into()));
+            assert_eq!(s.listening.mic_hint.is_some(), shown);
+            let id = s.id;
+            step(&mut s, Event::Key(Key::Escape(id)), now + 100);
+        }
     }
 
     #[derive(Default)]

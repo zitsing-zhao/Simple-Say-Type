@@ -27,9 +27,6 @@ pub struct ExpectedPasteTarget {
     pub window_class: Option<String>,
 }
 
-/// paste_text accepts optional pre-probed hwnd/focusHwnd from the frontend.
-/// When provided, it uses inject_text_to_hwnd which skips re-capturing context
-/// (avoids the stale-foreground-window problem after PTT release).
 /// Native recorder has checked editability, focus and (for edits) the selection.
 /// Never acquire a new target or update a WebView overlay on failure.
 #[cfg(windows)]
@@ -43,6 +40,9 @@ pub(crate) fn paste_recording(text: &str, target: &AppContext, restore: bool) ->
     Some(inject::inject_text_to_hwnd(text, hwnd, focus, restore))
 }
 
+/// paste_text accepts optional pre-probed hwnd/focusHwnd from the frontend.
+/// When provided, it uses inject_text_to_hwnd which skips re-capturing context
+/// (avoids the stale-foreground-window problem after PTT release).
 #[tauri::command]
 pub fn paste_text(
     text: String,

@@ -1,6 +1,7 @@
 //! One blocking worker per run. It owns every resource it opens. Dropping its
 //! command sender wakes a blocked receive and unwinds the same guards as Esc.
 use super::{
+    mic,
     overlay_api::RunId,
     settings::{flag, Engine, Settings},
     state::{Event, Report, LOST},
@@ -215,8 +216,11 @@ fn record(
     if !live() {
         return Ok(());
     }
+    let endpoints = audio_mute::capture_endpoints_with_ids().unwrap_or_default();
+    let choice = mic::choose(s.mic.clone(), &endpoints, &mic::last_good(&db));
+    let label_known = choice.uid.is_some();
     let level = out.clone();
-    let info = capture::open_recorder(s.mic.clone(), stream.0, move |event| {
+    let info = capture::open_recorder(choice.uid, stream.0, move |event| {
         level.send(match event {
             CaptureEvent::Level {
                 samples,
@@ -236,8 +240,12 @@ fn record(
         return Ok(());
     }
     let mute = out.clone();
-    let label = s.mic.as_ref().map(|_| info.name.clone());
-    out.send(Report::Opened(info.name));
+    let label = label_known.then(|| info.name.clone());
+    out.send(Report::Opened(if choice.skipped_virtual {
+        format!("Skipped virtual mic, using {}", info.name)
+    } else {
+        info.name.clone()
+    }));
     let _ = thread::Builder::new()
         .name("recording-mute".into())
         .spawn(move || {
@@ -281,6 +289,7 @@ fn record(
     if result.text.trim().is_empty() {
         return Err("No speech detected");
     }
+    mic::remember(&db, &info.name, &endpoints);
     let rendered = rules.render(&s, &ctx, &result.text, samples, |request| {
         if !live() {
             return None;
