@@ -329,7 +329,7 @@ Each of these **must** hold before a change is finished:
 - Moving the keyboard focus scrolls the focused control into view. This matters more because no scroll bar is drawn.
 - Changes that happen by themselves (download progress, test result, problems) are announced politely.
 - Nothing is cut off or unreachable at 400 × 520, at 150% and 200% display scaling, and with Windows text size at 150%.
-- With a Windows contrast theme, all text, edges and the focus ring remain visible. The app has no support for this yet.
+- With a Windows contrast theme, all text, edges and the focus ring remain visible, and none of our own colors is left. Settings and the bar then use the user's colors: window, text, selection and disabled text. Whatever only a background showed gets an edge, and a choice (style, switch, main button) gets the selection color. The bar is then not always dark.
 - With Windows animation effects off, nothing moves except the sound wave.
 - Problems on the bar stay 5 seconds, and any that needs action can also be read later in Settings.
 
@@ -372,8 +372,8 @@ The same colors exist four times: in the reference page, in `simple.css` as HSL 
 
 **Before a UI change is finished**
 
-- Compare it with the reference page, in light and dark.
-- Run `node scripts/check-ui.mjs`, `npm run i18n:check` and `npm test` in `client`. `check-ui` reads only `.tsx` files, so it does not catch values in the CSS.
+- Compare it with the reference page, in light and dark, and look at it in a contrast theme (in Edge: developer tools, Rendering, "forced-colors: active").
+- Run `node scripts/check-ui.mjs`, `npm run i18n:check` and `npm test` in `client`. `check-ui` also fails on a color that is not on the reference page, in our style sheets, our screens and the native bar. The style sheets from SayIt may keep their old colors, but not get new ones.
 - Go through section 10.
 - Try the result with real content: a long microphone name, a long error, Chinese and English mixed.
 
@@ -391,10 +391,7 @@ Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for ed
 
 **Step 4: behavior.** Done in alpha.10: Undo for a removed term, a question before a saved key is removed (all three keys), and the first run as in section 5. For its box, holding the key and letting go now also works while the app's own window has the focus. Remove in the term editor is no longer red, because it can be undone.
 
-**Step 5: safety net**
-
-- Support Windows contrast themes.
-- Extend `check-ui` to colors in the style sheets, so that no one adds a color outside the list.
+**Step 5: safety net.** Done in alpha.11: Settings and both versions of the bar follow Windows contrast themes, and `check-ui` catches colors outside the list. With this, all steps are done.
 
 ## 13. Sources
 

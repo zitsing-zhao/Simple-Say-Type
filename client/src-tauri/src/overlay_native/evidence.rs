@@ -34,7 +34,7 @@ fn caption_tail_and_card_fit_their_line_limits() {
         let mut scene = Scene::new();
         let card = View::Card { title: "Not inserted", hint: LONG, tone: Tone::Info, text: long.clone(), allow_app };
         scene.show(1, card, None, Instant::now());
-        draw::render(&c, &scene, 0.).unwrap();
+        draw::render(&c, &scene, &draw::Palette::default(), 0.).unwrap();
         // The card fills its window, whose lowest 16 px stay empty.
         assert!(c.pixels()[3] == 0 && c.pixels()[(4 * 520 + 260) * 4 + 3] == 255);
         assert!(draw::hit(&scene, 100., 216.) == allow.then_some(Button::Allow));
@@ -42,6 +42,43 @@ fn caption_tail_and_card_fit_their_line_limits() {
         assert!(draw::hit(&scene, 472., 216.) == Some(Button::Copy));
         for (x, y) in [(300., 216.), (472., 199.), (472., 233.)] {
             assert!(draw::hit(&scene, x, y).is_none());
+        }
+    }
+}
+
+/// Colors like those of the contrast theme "Night sky".
+fn night_sky() -> draw::Palette {
+    use windows::Win32::Graphics::Gdi::*;
+    draw::Palette::contrast(|index| match index {
+        COLOR_WINDOW => 0x000000,
+        COLOR_WINDOWTEXT => 0xffffff,
+        COLOR_HIGHLIGHT => 0x8080ff,
+        COLOR_HIGHLIGHTTEXT => 0x000001,
+        COLOR_GRAYTEXT => 0x7f7f7f,
+        _ => unreachable!("overlay.css does not map {index:?}"),
+    })
+}
+
+/// None of the app's own colors may stay behind, or something could be unreadable on the user's.
+#[test]
+fn a_contrast_theme_replaces_every_color() {
+    let c = Canvas::new(SIZE { cx: 520, cy: 264 }, 1.).unwrap();
+    let views = [
+        View::Waiting { mode: None, reserve_caption: false },
+        View::Listening(Listening { caption: Some(LONG.into()), mode: Some("Edit".into()), ..Default::default() }),
+        View::Listening(Listening { remaining_sec: Some(45), ..Default::default() }),
+        View::Thinking { label: "Polishing".into() },
+        View::Toast { tone: Tone::Error, text: "Microphone not available".into() },
+        View::Toast { tone: Tone::Warn, text: "No sound detected".into() },
+        View::Card { title: "Not inserted", hint: LONG, tone: Tone::Error, text: LONG.into(), allow_app: None },
+    ];
+    for view in views {
+        let mut scene = Scene::new();
+        scene.show(1, view, None, Instant::now());
+        draw::render(&c, &scene, &night_sky(), 0.).unwrap();
+        // Black, white and gray have equal channels. The selection color has equal red and green.
+        for px in c.pixels().chunks_exact(4) {
+            assert!(px[1].abs_diff(px[2]) <= 1 && px[0] >= px[1].saturating_sub(1), "{px:?}");
         }
     }
 }
@@ -82,7 +119,8 @@ fn png(c: &Canvas, path: &Path) -> std::io::Result<()> {
 fn shots() {
     let folder = std::env::var("SST_OVERLAY_SHOTS").unwrap();
     let folder = Path::new(&folder);
-    std::fs::create_dir_all(folder).unwrap();
+    let contrast = folder.join("contrast");
+    std::fs::create_dir_all(&contrast).unwrap();
     let listening = Listening { elapsed_sec: 17, show_duration: true, ..Default::default() };
     let caption = |words: &str| View::Listening(Listening { caption: Some(words.into()), ..listening.clone() });
     let warning = |tone, words: &str| {
@@ -142,10 +180,12 @@ fn shots() {
         for percent in [100, 150, 200] {
             let scale = percent as f32 / 100.;
             let c = Canvas::new(SIZE { cx: (w * scale) as i32, cy: (h * scale) as i32 }, scale).unwrap();
-            draw::render(&c, &scene, 0.).unwrap();
-            assert!(c.pixels().chunks_exact(4).any(|p| p[3] == 255));
-            assert_eq!(c.pixels()[3], 0);
-            png(&c, &folder.join(format!("{name}-{percent}.png"))).unwrap();
+            for (folder, colors) in [(folder, draw::Palette::default()), (&contrast, night_sky())] {
+                draw::render(&c, &scene, &colors, 0.).unwrap();
+                assert!(c.pixels().chunks_exact(4).any(|p| p[3] == 255));
+                assert_eq!(c.pixels()[3], 0);
+                png(&c, &folder.join(format!("{name}-{percent}.png"))).unwrap();
+            }
         }
     }
 }

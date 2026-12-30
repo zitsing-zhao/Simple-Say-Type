@@ -3,7 +3,7 @@
 use super::canvas::{rect, Canvas, Font, Text};
 use super::scene::{design, Button, Scene, BARS};
 use crate::recorder::overlay_api::{Listening, Tone, View};
-use windows::core::Result;
+use windows::{core::Result, Win32::Graphics::Gdi::*};
 
 const TITLE: Font = Font(14., 700);
 const BODY: Font = Font(14., 400);
@@ -20,6 +20,64 @@ const ERROR: u32 = 0xff9b9f;
 const WARNING: u32 = 0xf2c46d;
 const ACCENT: u32 = 0x8ad6ba;
 const ON_ACCENT: u32 = 0x08382a;
+
+/// What the bar is drawn with. In a Windows contrast theme these are the user's own colors.
+#[derive(Clone, Copy)]
+pub struct Palette {
+    bg: u32,
+    surface: u32,
+    border: u32,
+    /// The still part of the working ring.
+    track: u32,
+    text: u32,
+    text_muted: u32,
+    recording: u32,
+    error: u32,
+    warning: u32,
+    accent: u32,
+    on_accent: u32,
+    contrast: bool,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self {
+            bg: BG,
+            surface: SURFACE,
+            border: BORDER,
+            track: BORDER,
+            text: TEXT,
+            text_muted: TEXT_MUTED,
+            recording: RECORDING,
+            error: ERROR,
+            warning: WARNING,
+            accent: ACCENT,
+            on_accent: ON_ACCENT,
+            contrast: false,
+        }
+    }
+}
+
+impl Palette {
+    /// `system` gives a Windows color as 0xrrggbb. overlay.css maps the same ones.
+    pub fn contrast(system: impl Fn(SYS_COLOR_INDEX) -> u32) -> Self {
+        let (window, text) = (system(COLOR_WINDOW), system(COLOR_WINDOWTEXT));
+        Self {
+            bg: window,
+            surface: window,
+            border: text,
+            track: system(COLOR_GRAYTEXT),
+            text,
+            text_muted: text,
+            recording: text,
+            error: text,
+            warning: text,
+            accent: system(COLOR_HIGHLIGHT),
+            on_accent: system(COLOR_HIGHLIGHTTEXT),
+            contrast: true,
+        }
+    }
+}
 
 const GAP: f32 = 8.;
 const WAVE: usize = 10; // bars of 2 px, 2 px apart
@@ -50,16 +108,17 @@ impl Part {
 struct Painter<'a> {
     c: &'a Canvas,
     scene: &'a Scene,
+    colors: &'a Palette,
     center: f32,
     bottom: f32,
     turn: f32,
 }
 
 /// `turn`: where the working ring is, 0 to 1.
-pub fn render(c: &Canvas, scene: &Scene, turn: f32) -> Result<()> {
+pub fn render(c: &Canvas, scene: &Scene, colors: &Palette, turn: f32) -> Result<()> {
     let Some(view) = &scene.view else { return Ok(()) };
     let (width, height) = design(view);
-    let painter = Painter { c, scene, center: width / 2., bottom: height - 16., turn };
+    let painter = Painter { c, scene, colors, center: width / 2., bottom: height - 16., turn };
     c.frame(|| painter.draw(view))
 }
 
@@ -87,12 +146,12 @@ impl Painter<'_> {
 
     /// Digits are equally wide, so a running clock does not move the bar.
     fn time(&self, sec: u32) -> Result<Part> {
-        Ok(Part::Words(self.line(&clock(sec), BODY, 60.)?, 30., TEXT_MUTED))
+        Ok(Part::Words(self.line(&clock(sec), BODY, 60.)?, 30., self.colors.text_muted))
     }
 
     fn panel(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         // Keep the entire exterior of the interactive surface alpha-zero.
-        if !self.scene.card() {
+        if !self.scene.card() && !self.colors.contrast {
             for i in 1..=7 {
                 let d = i as f32;
                 self.c.fill(
@@ -103,8 +162,8 @@ impl Painter<'_> {
                 );
             }
         }
-        self.c.fill(rect(x, y, w, h), r, BORDER, 1.);
-        self.c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., BG, 1.);
+        self.c.fill(rect(x, y, w, h), r, self.colors.border, 1.);
+        self.c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., self.colors.bg, 1.);
     }
 
     fn bar(&self, parts: Vec<Part>) -> Result<()> {
@@ -113,15 +172,15 @@ impl Painter<'_> {
         self.panel(x - 14., y - 18., inner + 28., 36., 18.);
         for part in &parts {
             match part {
-                Part::Dot(true) => self.c.fill(rect(x, y - 4., 8., 8.), 4., RECORDING, 1.),
-                Part::Dot(false) => self.c.ring((x + 4., y), 3.25, TEXT_MUTED, 1.5),
+                Part::Dot(true) => self.c.fill(rect(x, y - 4., 8., 8.), 4., self.colors.recording, 1.),
+                Part::Dot(false) => self.c.ring((x + 4., y), 3.25, self.colors.text_muted, 1.5),
                 Part::Wave => self.wave(x, y),
                 Part::Words(text, _, rgb) => {
                     self.c.text(text, x + part.width() - text.width, y - 10., *rgb);
                 }
                 Part::Working => {
-                    self.c.ring((x + 7., y), 5.25, BORDER, 1.53);
-                    self.c.quarter((x + 7., y), 5.25, self.turn, TEXT, 1.53)?;
+                    self.c.ring((x + 7., y), 5.25, self.colors.track, 1.53);
+                    self.c.quarter((x + 7., y), 5.25, self.turn, self.colors.text, 1.53)?;
                 }
                 Part::Problem(rgb) => {
                     self.c.ring((x + 8., y), 6.5, *rgb, 1.75);
@@ -138,7 +197,7 @@ impl Painter<'_> {
         for i in 0..WAVE {
             let bars = &self.scene.bars[i * BARS / WAVE..(i + 1) * BARS / WAVE];
             let h = (0.89 * bars.iter().sum::<f32>() / bars.len() as f32).clamp(3., 16.);
-            self.c.fill(rect(x + i as f32 * 4., y - h / 2., 2., h), 1., TEXT_MUTED, 1.);
+            self.c.fill(rect(x + i as f32 * 4., y - h / 2., 2., h), 1., self.colors.text_muted, 1.);
         }
     }
 
@@ -147,17 +206,17 @@ impl Painter<'_> {
             View::Waiting { mode, .. } => {
                 let mut parts = vec![Part::Dot(false)];
                 if let Some(mode) = mode {
-                    parts.push(self.words(mode, TEXT)?);
+                    parts.push(self.words(mode, self.colors.text)?);
                 }
                 if self.scene.slow {
-                    parts.push(self.words("Starting microphone", TEXT)?);
+                    parts.push(self.words("Starting microphone", self.colors.text)?);
                 } else {
                     parts.extend([Part::Wave, self.time(0)?]);
                 }
                 self.bar(parts)
             }
             View::Listening(l) => self.listening(l),
-            View::Thinking { label } => self.bar(vec![Part::Working, self.words(label, TEXT)?]),
+            View::Thinking { label } => self.bar(vec![Part::Working, self.words(label, self.colors.text)?]),
             View::Toast { tone, text } => self.toast(*tone, text),
             View::Card { title, hint, tone, text, allow_app } => {
                 self.card(title, hint, *tone, text, allow_app.is_some())
@@ -166,11 +225,11 @@ impl Painter<'_> {
     }
 
     fn toast(&self, tone: Tone, text: &str) -> Result<()> {
-        let words = self.words(text, TEXT)?;
+        let words = self.words(text, self.colors.text)?;
         self.bar(match tone {
             Tone::Info => vec![words],
-            Tone::Warn => vec![Part::Problem(WARNING), words],
-            Tone::Error => vec![Part::Problem(ERROR), words],
+            Tone::Warn => vec![Part::Problem(self.colors.warning), words],
+            Tone::Error => vec![Part::Problem(self.colors.error), words],
         })
     }
 
@@ -183,13 +242,13 @@ impl Painter<'_> {
         }
         let mut parts = vec![Part::Dot(true)];
         if let Some(mode) = &l.mode {
-            parts.push(self.words(mode, TEXT)?);
+            parts.push(self.words(mode, self.colors.text)?);
         }
         parts.push(Part::Wave);
         if let Some((_, hint)) = &l.warning {
-            parts.push(self.words(hint, WARNING)?);
+            parts.push(self.words(hint, self.colors.warning)?);
         } else if let Some(left) = l.remaining_sec {
-            parts.push(self.words(&format!("{} left", clock(left)), WARNING)?);
+            parts.push(self.words(&format!("{} left", clock(left)), self.colors.warning)?);
         } else if l.show_duration {
             parts.push(self.time(l.elapsed_sec)?);
         }
@@ -202,7 +261,7 @@ impl Painter<'_> {
         let height = text.height.clamp(24., 72.);
         let (x, y) = (self.center - 220., self.bottom - 36. - GAP - height - 20.);
         self.panel(x, y, 440., height + 20., 16.);
-        self.c.caption(&text, rect(x + 16., y + 10., 408., height), TEXT);
+        self.c.caption(&text, rect(x + 16., y + 10., 408., height), self.colors.text);
         Ok(())
     }
 
@@ -214,11 +273,15 @@ impl Painter<'_> {
         let field = body.height.clamp(24., 96.) + 20.;
         let y = self.bottom - 128. - field;
         self.panel(0., y, 520., 128. + field, 16.);
-        self.c.text(&self.line(title, TITLE, 488.)?, 16., y + 16., TEXT);
-        let ink = if tone == Tone::Info { TEXT_MUTED } else { ERROR };
+        self.c.text(&self.line(title, TITLE, 488.)?, 16., y + 16., self.colors.text);
+        let ink = if tone == Tone::Info { self.colors.text_muted } else { self.colors.error };
         self.c.text(&self.line(hint, BODY, 488.)?, 16., y + 36., ink);
-        self.c.fill(rect(16., y + 68., 488., field), 10., SURFACE, 1.);
-        self.c.text(&body, 28., y + 78., TEXT);
+        self.c.fill(rect(16., y + 68., 488., field), 10., self.colors.surface, 1.);
+        if self.colors.contrast {
+            self.c.fill(rect(16., y + 68., 488., field), 10., self.colors.border, 1.);
+            self.c.fill(rect(17., y + 69., 486., field - 2.), 9., self.colors.surface, 1.);
+        }
+        self.c.text(&body, 28., y + 78., self.colors.text);
         for (button, left, width) in BUTTONS {
             if button != Button::Allow || allow {
                 self.button(button, left, self.bottom - 48., width)?;
@@ -229,15 +292,15 @@ impl Painter<'_> {
 
     fn button(&self, button: Button, x: f32, y: f32, width: f32) -> Result<()> {
         let (label, font, ink) = match button {
-            Button::Allow => ("Inserted, don’t show again", BODY, TEXT),
-            Button::Close => ("Close", BODY, TEXT),
-            Button::Copy => ("Copy", TITLE, ON_ACCENT),
+            Button::Allow => ("Inserted, don’t show again", BODY, self.colors.text),
+            Button::Close => ("Close", BODY, self.colors.text),
+            Button::Copy => ("Copy", TITLE, self.colors.on_accent),
         };
         if button == Button::Copy {
-            self.c.fill(rect(x, y, width, 32.), 16., ACCENT, 1.);
+            self.c.fill(rect(x, y, width, 32.), 16., self.colors.accent, 1.);
         } else {
-            self.c.fill(rect(x, y, width, 32.), 16., TEXT_MUTED, 1.);
-            self.c.fill(rect(x + 1., y + 1., width - 2., 30.), 15., BG, 1.);
+            self.c.fill(rect(x, y, width, 32.), 16., self.colors.text_muted, 1.);
+            self.c.fill(rect(x + 1., y + 1., width - 2., 30.), 15., self.colors.bg, 1.);
         }
         let state = &self.scene.buttons;
         if state.hover == Some(button) {

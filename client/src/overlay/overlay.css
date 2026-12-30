@@ -74,7 +74,7 @@
 .simple-overlay-problem { color: var(--overlay-error); }
 .simple-overlay-problem[data-tone="warn"] { color: var(--overlay-warning); }
 .simple-overlay-card .simple-overlay-problem { margin-top: 2px; }
-.simple-overlay-working circle { stroke: var(--overlay-border); }
+.simple-overlay-working circle { stroke: var(--overlay-track, var(--overlay-border)); }
 .simple-overlay-working { animation: simple-overlay-turn 1s linear infinite; }
 @keyframes simple-overlay-turn { to { transform: rotate(1turn); } }
 
@@ -104,6 +104,7 @@
   background: var(--overlay-bg);
   box-shadow: var(--overlay-shadow);
 }
+.simple-overlay-card.pr-14 { padding-right: 56px; } /* room for the close button */
 .simple-overlay-title { font-weight: 700; }
 .simple-overlay-hint { color: var(--overlay-text-muted); }
 .simple-overlay-hint[data-failed] { color: var(--overlay-error); }
@@ -157,6 +158,26 @@
 .simple-overlay-button[data-tone] { border-color: var(--overlay-accent); }
 .simple-overlay-button[data-tone="success"] { color: var(--overlay-accent); }
 .simple-overlay button:focus-visible { outline: 2px solid var(--overlay-accent); outline-offset: 2px; }
+
+/* Windows contrast themes: the user's colors, the same ones as Palette::contrast in draw.rs. */
+@media (forced-colors: active) {
+  .simple-overlay {
+    forced-color-adjust: none;
+    --overlay-bg: Canvas;
+    --overlay-surface: Canvas;
+    --overlay-border: CanvasText;
+    --overlay-track: GrayText;
+    --overlay-text: CanvasText;
+    --overlay-text-muted: CanvasText;
+    --overlay-recording: CanvasText;
+    --overlay-error: CanvasText;
+    --overlay-warning: CanvasText;
+    --overlay-accent: Highlight;
+    --overlay-on-accent: HighlightText;
+    --overlay-shadow: inset 0 0 0 1px var(--overlay-border);
+  }
+  .simple-overlay-text { box-shadow: inset 0 0 0 1px var(--overlay-border); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .simple-overlay *, .simple-overlay *::before, .simple-overlay *::after {

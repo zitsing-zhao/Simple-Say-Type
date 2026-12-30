@@ -7,5 +7,7 @@
   "palette-color": 0,
   "radius-shadow": 0,
   "raw-field": 0,
-  "button-size-override": 0
+  "button-size-override": 0,
+  "color-off-list": 0,
+  "color-old-css": 94
 }

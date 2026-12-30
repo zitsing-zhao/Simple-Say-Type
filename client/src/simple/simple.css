@@ -55,7 +55,7 @@
   color-scheme: dark;
 }
 
-.simple-shell :where(button, select, input):focus-visible {
+.simple-shell :where(button, select, input, textarea):focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
 }
@@ -475,6 +475,69 @@
 }
 .simple-alias button { flex: none; padding: 5px; color: hsl(var(--muted-foreground)); }
 .simple-alias button:hover { color: hsl(var(--foreground)); }
+
+/* Windows contrast themes. The browser swaps every color for one of the user's, so whatever only a
+   background showed needs an edge, and a choice needs the user's color for a selection. */
+@media (forced-colors: active) {
+  .simple-group,
+  .simple-status,
+  .simple-choices {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .simple-brand-mark { border: 1px solid CanvasText; }
+
+  .simple-shell svg { color: inherit !important; }
+
+  /* Transparent edges and outlines become visible here: other tabs would look chosen, and buttons focused. */
+  .simple-tab {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
+  .simple-tab[aria-selected="true"] { border-block-end-color: Highlight; color: CanvasText; }
+  .simple-shell :where(button, select, input, textarea):not(:focus-visible) { outline: none; }
+
+  .simple-choice:has(:checked),
+  .simple-shell button.bg-primary:enabled,
+  .simple-shell [role="switch"][aria-checked="true"] > span:first-child,
+  .simple-shell [role="switch"] > span > span,
+  .simple-tab-attention { forced-color-adjust: none; }
+
+  .simple-choice:has(:checked),
+  .simple-shell button.bg-primary:enabled {
+    background: Highlight;
+    color: HighlightText;
+  }
+  .simple-shell button.bg-primary:enabled:hover { text-decoration: underline; }
+  .simple-shell [role="switch"][aria-checked="true"] > span:first-child {
+    border-color: Highlight;
+    background: Highlight;
+  }
+  .simple-shell [role="switch"] > span > span { background: ButtonText; }
+  .simple-shell [role="switch"][aria-checked="true"] > span > span { background: HighlightText; }
+  .simple-tab:hover { color: CanvasText; text-decoration: underline; }
+  .simple-tab-attention { background: CanvasText; }
+
+  .simple-match-choice:has(:checked),
+  .simple-match-choice input:checked { border-color: Highlight; }
+
+  .simple-shell button:disabled {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
+  }
+  .simple-shell button.bg-primary:disabled { border: 1px solid GrayText; }
+
+  .simple-status > svg path { stroke: Canvas; }
+  .simple-status > .lucide path { stroke: currentColor; }
+  .simple-status progress { forced-color-adjust: none; border: 1px solid CanvasText; border-radius: 999px; }
+  .simple-status progress::-webkit-progress-bar { background: Canvas; }
+  .simple-status progress::-webkit-progress-value { background: Highlight; }
+
+  .simple-shell :where(button, select, input, textarea):focus-visible,
+  .simple-choice:has(:focus-visible),
+  .simple-match-choice:has(:focus-visible) { outline-color: Highlight; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .simple-shell *, .simple-shell *::before, .simple-shell *::after {

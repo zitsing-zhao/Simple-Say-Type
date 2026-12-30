@@ -9,7 +9,7 @@ use windows::{
         Foundation::*,
         Graphics::Gdi::*,
         System::{Com::*, LibraryLoader::GetModuleHandleW, Registry::*},
-        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+        UI::{Accessibility::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
 
@@ -22,7 +22,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => LRESULT(1),
-        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+        WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
             // These are sent synchronously. Defer all work to the outer pump.
             let _ = PostMessageW(hwnd, REFRESH, WPARAM(0), LPARAM(0));
             LRESULT(0)
@@ -109,6 +109,25 @@ fn setting(path: PCWSTR, key: PCWSTR, default: u32) -> u32 {
     }
 }
 
+/// The user's own colors while a Windows contrast theme is on.
+fn colors() -> draw::Palette {
+    let size = std::mem::size_of::<HIGHCONTRASTW>() as u32;
+    let mut theme = HIGHCONTRASTW { cbSize: size, ..Default::default() };
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            size,
+            Some((&mut theme as *mut HIGHCONTRASTW).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if read.is_err() || !theme.dwFlags.contains(HCF_HIGHCONTRASTON) {
+        return draw::Palette::default();
+    }
+    // Windows gives 0x00bbggrr.
+    draw::Palette::contrast(|index| unsafe { GetSysColor(index) }.swap_bytes() >> 8)
+}
+
 #[derive(Default)]
 struct Screen {
     monitor: HMONITOR,
@@ -116,6 +135,7 @@ struct Screen {
     dpi: f32,
     text: f32,
     motion: bool,
+    colors: draw::Palette,
 }
 
 impl Screen {
@@ -151,6 +171,7 @@ impl Screen {
             );
             self.motion = enabled.as_bool();
         }
+        self.colors = colors();
         self.text = setting(w!(r"Software\Microsoft\Accessibility"), w!("TextScaleFactor"), 100)
             .clamp(100, 225) as f32
             / 100.;
@@ -206,7 +227,7 @@ fn paint(
     }
     let Some(c) = canvas else { return Err(Error::from_win32()) };
     let turn = if screen.motion { (start.elapsed().as_millis() % 1000) as f32 / 1000. } else { 0. };
-    draw::render(c, scene, turn)?;
+    draw::render(c, scene, &screen.colors, turn)?;
     if !scene.card() {
         window.interactive(false)?;
     }

@@ -5,6 +5,8 @@
 // with scripts/ui-baseline.json: a count may go down, never up. That lets old code be cleaned up
 // in batches while new code cannot add to the pile.
 //
+// Colors are checked in the style sheets and in the native bar too (see COLOR_RULES).
+//
 //   node scripts/check-ui.mjs            check against the baseline (used by run-tests.ps1)
 //   node scripts/check-ui.mjs --list     print every violation with file:line
 //   node scripts/check-ui.mjs --update   rewrite the baseline with the current counts
@@ -14,6 +16,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { approvedColors, colorLiterals, isApproved } from './colors.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const srcDir = path.resolve(here, '../src')
@@ -83,6 +86,25 @@ const RULES = [
   },
 ]
 
+// This app's own look: only colors of the reference page. The style sheets that came with SayIt may
+// keep theirs, but not get more.
+const COLOR_RULES = [
+  {
+    id: 'color-off-list',
+    hint: 'use a color of docs/design/reference.html, through its variable; a new color goes there first',
+    files: [/^src\/(simple|overlay)\/[^/]+\.(css|tsx?)$/, /^src-tauri\/src\/overlay_native\/(?!evidence)[^/]+\.rs$/],
+    // tests, and a caption that only the old settings pages show
+    skip: /\.test\.ts$|CaptionBubble/,
+    allow: true,
+  },
+  {
+    id: 'color-old-css',
+    hint: 'these style sheets come from SayIt; put new styles into src/simple/simple.css',
+    files: [/^src\/.+\.css$/],
+    skip: /^src\/(simple|overlay)\//,
+  },
+]
+
 function walk(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, entry.name).replace(/\\/g, '/')
@@ -92,9 +114,15 @@ function walk(dir, out = []) {
   return out
 }
 
+const root = path.resolve(here, '..').replace(/\\/g, '/')
+const filesIn = (dir) => fs.readdirSync(path.join(root, dir), { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile())
+  .map((entry) => path.relative(root, path.join(entry.parentPath ?? entry.path, entry.name)).replace(/\\/g, '/'))
+const blank = (text, re) => text.replace(re, (m) => m.replace(/[^\n]/g, ' '))
+
 const list = process.argv.includes('--list')
 const update = process.argv.includes('--update')
-const counts = Object.fromEntries(RULES.map((r) => [r.id, 0]))
+const counts = Object.fromEntries([...RULES, ...COLOR_RULES].map((r) => [r.id, 0]))
 const found = []
 
 for (const file of walk(srcDir.replace(/\\/g, '/'))) {
@@ -115,6 +143,26 @@ for (const file of walk(srcDir.replace(/\\/g, '/'))) {
   }
 }
 
+const approved = approvedColors(path.join(root, '../docs/design/reference.html'))
+const colorFiles = [...filesIn('src'), ...filesIn('src-tauri/src/overlay_native')]
+for (const rule of COLOR_RULES) {
+  const files = colorFiles.filter((file) => rule.files.some((re) => re.test(file)) && !rule.skip.test(file))
+  // A moved folder must not turn the check off without anybody noticing.
+  for (const re of rule.files) if (!files.some((file) => re.test(file))) throw new Error(`check-ui: ${rule.id} finds no file for ${re}`)
+  for (const file of files) {
+    const kind = file.endsWith('.css') ? 'css' : file.endsWith('.rs') ? 'rust' : 'script'
+    let code = blank(fs.readFileSync(path.join(root, file), 'utf8'), /\/\*[\s\S]*?\*\//g)
+    if (kind !== 'css') code = blank(code, /(?<=^|\s)\/\/[^\n]*/g)
+    for (const color of colorLiterals(code, kind)) {
+      if (rule.allow && isApproved(color, approved)) continue
+      counts[rule.id]++
+      const line = `${rule.id}\t${file}:${code.slice(0, color.index).split('\n').length}\t${color.text}`
+      if (list) found.push(line)
+      else if (rule.allow) console.error(`check-ui: ${line}`)
+    }
+  }
+}
+
 if (list) console.log(found.sort().join('\n'))
 
 if (update) {
@@ -125,7 +173,7 @@ if (update) {
 
 const baseline = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : {}
 let failed = false
-for (const rule of RULES) {
+for (const rule of [...RULES, ...COLOR_RULES]) {
   const allowed = baseline[rule.id] ?? 0
   const now = counts[rule.id]
   if (now > allowed) {
@@ -136,4 +184,4 @@ for (const rule of RULES) {
   }
 }
 if (failed) process.exit(1)
-console.log(`check-ui: ok (${RULES.map((r) => `${r.id} ${counts[r.id]}`).join(', ')})`)
+console.log(`check-ui: ok (${[...RULES, ...COLOR_RULES].map((r) => `${r.id} ${counts[r.id]}`).join(', ')})`)
