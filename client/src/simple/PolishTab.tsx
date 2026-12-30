@@ -46,9 +46,10 @@ export interface AiAccessWarning {
   reason: 'key' | 'credit'
 }
 
-export function PolishTab({ warning, onClearWarning }: {
+export function PolishTab({ warning, onClearWarning, onKeySaved }: {
   warning: AiAccessWarning | null
   onClearWarning: () => void
+  onKeySaved: () => void
 }) {
   const t = useT()
   /** null until read: a default would light up as if it were the user's choice. */
@@ -136,6 +137,7 @@ export function PolishTab({ warning, onClearWarning }: {
         setKeySaved(true)
         setReplacingKey(false)
         onClearWarning()
+        onKeySaved()
         await flushDraft(draft)
       }
     } catch {

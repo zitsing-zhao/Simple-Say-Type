@@ -34,6 +34,7 @@ let pttStartCheckPending = false
 let hfCode = ''
 let hfSetting = ''
 let hfKeyDown = false
+let hfDownAt = 0
 let labKeyDown = false
 let labEnabled = false
 let started = false
@@ -182,6 +183,7 @@ function handleKeyDown(event: KeyboardEvent) {
   if (hfCode && event.code === hfCode && !pttCodes.includes(hfCode)) {
     if (!hfKeyDown) {
       hfKeyDown = true
+      hfDownAt = Date.now()
       console.log('[webview-kb] toggle-hands-free (webview fallback)', {
         code: event.code,
         hfSetting,
@@ -226,9 +228,14 @@ function handleKeyUp(event: KeyboardEvent) {
     return
   }
 
-  // 免提键：keyup 只重新布防，下一次物理按下才能再次切换。
+  // Same event as the Rust hook sends, so holding the key and letting go also works in this window.
   if (hfCode && event.code === hfCode && hfKeyDown && !pttCodes.includes(hfCode)) {
     hfKeyDown = false
+    void emit('hands-free-up', {
+      source: 'webview_fallback',
+      vk: SETTING_TO_VK[hfSetting] || 0,
+      heldMs: Date.now() - hfDownAt,
+    })
     if (isModifierSetting(hfSetting)) event.preventDefault()
     return
   }

@@ -3,7 +3,9 @@ import type { VocabularyEntry } from '@/services/polish'
 import {
   mergeAliases,
   parseAliasInput,
+  describeRemoval,
   removeVocabularyEntry,
+  restoreVocabularyEntry,
   upsertVocabularyEntry,
   validateVocabularyDraft,
 } from './dictionaryModel'
@@ -99,5 +101,30 @@ describe('dictionary CRUD helpers', () => {
 
     const removed = removeVocabularyEntry(updated, '2')
     expect(removed.map((e) => e.id)).toEqual(['3', '1'])
+  })
+})
+
+describe('undo of a removed term', () => {
+  const list = ['a', 'b', 'c'].map((id) => ({ id, term: `Term ${id}`, aliases: [id], match: 'always' as const }))
+  const undo = (id: string, change = (entries: typeof list) => entries) =>
+    restoreVocabularyEntry(change(removeVocabularyEntry(list, id) as typeof list), describeRemoval(list, id)!)
+
+  it('puts the first, a middle and the last term back in their old places, unchanged', () => {
+    for (const { id } of list) expect(undo(id)).toEqual(list)
+    expect(restoreVocabularyEntry([], describeRemoval([list[0]], 'a')!)).toEqual([list[0]])
+  })
+
+  it('keeps the place when a term was added meanwhile', () => {
+    const added = { id: 'n', term: 'New', aliases: [], match: 'always' as const }
+    expect(undo('b', (entries) => [added, ...entries]).map((e) => e.id)).toEqual(['n', 'a', 'b', 'c'])
+  })
+
+  it('does not make a second copy of a term that was added again', () => {
+    const again = { id: 'n', term: 'term B', aliases: [], match: 'always' as const }
+    expect(undo('b', (entries) => [again, ...entries]).map((e) => e.id)).toEqual(['n', 'a', 'c'])
+  })
+
+  it('has nothing to undo for an unknown term', () => {
+    expect(describeRemoval(list, 'x')).toBeNull()
   })
 })

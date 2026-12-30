@@ -99,3 +99,32 @@ export function removeVocabularyEntry(
 ): VocabularyEntry[] {
   return entries.filter((entry) => entry.id !== id)
 }
+
+/** What Undo needs. `beforeId` is the next term, so a term added meanwhile does not shift the place. */
+export interface RemovedEntry {
+  entry: VocabularyEntry
+  beforeId: string | null
+}
+
+export function describeRemoval(entries: ReadonlyArray<VocabularyEntry>, id: string): RemovedEntry | null {
+  const index = entries.findIndex((entry) => entry.id === id)
+  if (index < 0) return null
+  return { entry: entries[index], beforeId: entries[index + 1]?.id ?? null }
+}
+
+/** Where the removed term was. At the end if it was last. */
+export function removedIndex(entries: ReadonlyArray<VocabularyEntry>, { beforeId }: RemovedEntry): number {
+  const index = entries.findIndex((entry) => entry.id === beforeId)
+  return index < 0 ? entries.length : index
+}
+
+/** Puts the term back in its old place, unless the same term was added again meanwhile. */
+export function restoreVocabularyEntry(
+  entries: ReadonlyArray<VocabularyEntry>,
+  removed: RemovedEntry,
+): VocabularyEntry[] {
+  const { entry } = removed
+  if (!validateVocabularyDraft(entry, entries).ok) return [...entries]
+  const index = removedIndex(entries, removed)
+  return [...entries.slice(0, index), entry, ...entries.slice(index)]
+}

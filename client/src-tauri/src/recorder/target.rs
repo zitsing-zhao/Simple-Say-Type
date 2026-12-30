@@ -122,7 +122,7 @@ pub(super) fn check(
         if fresh.hwnd != ctx.hwnd || fresh.pid != ctx.pid || fresh.is_password {
             return Err(FOCUS);
         }
-        if inject::editability_gate(&fresh).is_editable() && fresh.pid != std::process::id() {
+        if inject::editability_gate(&fresh).is_editable() {
             gate = inject::editability_gate(&fresh);
             if ctx.text_context.is_none() {
                 *ctx = fresh;

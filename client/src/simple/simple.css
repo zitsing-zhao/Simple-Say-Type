@@ -297,7 +297,8 @@
   justify-content: flex-end;
   gap: 8px;
 }
-.simple-shell .simple-danger { margin-inline-end: auto; border-color: currentColor; color: hsl(var(--destructive-strong)); }
+.simple-actions > .simple-apart { margin-inline-end: auto; }
+.simple-shell .simple-danger { border-color: currentColor; color: hsl(var(--destructive-strong)); }
 
 /* Speech status */
 .simple-status {
@@ -313,6 +314,7 @@
 .simple-status h2 { font-weight: 700; }
 .simple-status p { margin-block-start: 4px; }
 .simple-status button { margin-block-start: 12px; }
+.simple-status textarea + p { margin-block-start: 12px; }
 .simple-status progress {
   display: block;
   appearance: none;
@@ -322,6 +324,20 @@
 }
 .simple-status progress::-webkit-progress-bar { border-radius: 999px; background: hsl(var(--input-bg)); }
 .simple-status progress::-webkit-progress-value { border-radius: 999px; background: hsl(var(--primary)); }
+.simple-status textarea {
+  display: block;
+  width: 100%;
+  height: 64px;
+  margin-block-start: 12px;
+  padding: 8px 12px;
+  resize: none;
+  scrollbar-width: none;
+  border: 1px solid hsl(var(--input-border));
+  border-radius: var(--radius);
+  background: hsl(var(--input-bg));
+}
+.simple-status .simple-actions { margin-block-start: 12px; }
+.simple-status .simple-actions button { margin: 0; }
 .simple-spinner { animation: spin 1s linear infinite; }
 
 /* Controls */

@@ -36,6 +36,15 @@ export function Good({ children }: { children: ReactNode }) {
   return <span className="simple-good" role="status"><Check size={14} aria-hidden />{children}</span>
 }
 
+export function ReadyIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 16 16" fill="none" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="8" cy="8" r="7" fill="currentColor" />
+      <path d="M5 8.2l2.1 2.1L11 6.2" stroke="hsl(var(--panel))" />
+    </svg>
+  )
+}
+
 /** What is wrong, or what has to happen next, with the button that does it. */
 export function Message({ children, action, problem = true }: {
   children: ReactNode

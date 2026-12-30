@@ -6,13 +6,18 @@ import { Switch } from '@/components/ui/switch'
 import { isDirectCaptureOn, isWindowsWebView, setDirectCaptureOn } from '@/services/recorder/windowsDirect'
 import type { SelectOption } from '@/components/ui/select'
 import { useT } from '@/i18n/useT'
+import type { FirstRun } from './firstRun'
+import { FirstRunCard } from './FirstRunCard'
 import type { LowMemoryMode } from './nativeMode'
 import { RecognizeSpeech } from './RecognizeSpeech'
 import { choicesExcept, SHORTCUT_CHOICES } from './shortcutChoices'
-import { Advanced, CardGroup, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
+import { Advanced, CardGroup, PageHeading, ReadyIcon, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
 import type { SpeechModelState } from './useSpeechModel'
 
-const keyLabel = (value: string) => SHORTCUT_CHOICES.find((choice) => choice.value === value)?.label ?? value
+const keyLabel = (value: string) => {
+  const key = value || 'ControlRight'
+  return SHORTCUT_CHOICES.find((choice) => choice.value === key)?.label ?? key
+}
 
 /** One question: can I dictate now? */
 function Status({ model, dictateKey, onDownload }: {
@@ -33,13 +38,10 @@ function Status({ model, dictateKey, onDownload }: {
   switch (model.kind) {
     case 'ready':
       return show(
-        <svg width="20" height="20" viewBox="0 0 16 16" fill="none" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-          <circle cx="8" cy="8" r="7" fill="currentColor" />
-          <path d="M5 8.2l2.1 2.1L11 6.2" stroke="hsl(var(--panel))" />
-        </svg>,
+        <ReadyIcon />,
         t('simple.modelReady'),
         <p>
-          Tap or hold <Kbd size="text">{keyLabel(dictateKey || 'ControlRight')}</Kbd> and speak. <Kbd size="text">Esc</Kbd> cancels.
+          Tap or hold <Kbd size="text">{keyLabel(dictateKey)}</Kbd> and speak. <Kbd size="text">Esc</Kbd> cancels.
         </p>,
       )
     case 'checking':
@@ -76,6 +78,8 @@ interface DictationTabProps {
   lowMemory: LowMemoryMode
   modelState: SpeechModelState
   onDownloadModel: () => void
+  firstRun: FirstRun
+  onAddKey: () => void
   dictateKey: string
   editKey: string
   mic: string
@@ -85,15 +89,18 @@ interface DictationTabProps {
 }
 
 export function DictationTab({
-  native, lowMemory, modelState, onDownloadModel, dictateKey, editKey, mic, micOptions, onChangeKey, onChangeMic,
+  native, lowMemory, modelState, onDownloadModel, firstRun, onAddKey, dictateKey, editKey, mic, micOptions, onChangeKey, onChangeMic,
 }: DictationTabProps) {
   const t = useT()
   const [nativeCapture, setNativeCapture] = useState(isDirectCaptureOn)
+  const starting = modelState.kind === 'ready' && ['try', 'key', 'works'].includes(firstRun.step)
 
   return (
     <>
       <PageHeading>{t('simple.tab.dictation')}</PageHeading>
-      <Status model={modelState} dictateKey={dictateKey} onDownload={onDownloadModel} />
+      {starting
+        ? <FirstRunCard firstRun={firstRun} dictateKey={keyLabel(dictateKey)} onAddKey={onAddKey} />
+        : <Status model={modelState} dictateKey={dictateKey} onDownload={onDownloadModel} />}
       <section className="simple-section">
         <SectionLabel>{t('simple.sectionShortcuts')}</SectionLabel>
         <CardGroup divided>
@@ -116,8 +123,8 @@ export function DictationTab({
           </SettingRow>
           {isWindowsWebView() && <RecognizeSpeech native={native} mode={lowMemory} />}
         </CardGroup>
-        {/* Low-memory mode always captures natively. */}
-        {isWindowsWebView() && !native && (
+        {/* Low-memory mode always captures natively. The first run needs the room. */}
+        {isWindowsWebView() && !native && !starting && (
           <Advanced>
             <SettingRow id="native-capture" title={t('simple.nativeCapture')}>
               <Switch checked={nativeCapture} labelledBy="native-capture"

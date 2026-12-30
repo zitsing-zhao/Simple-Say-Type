@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { open as openExternal } from '@tauri-apps/plugin-shell'
 import { Button } from '@/components/ui/button'
@@ -27,6 +28,8 @@ export function ApiKeyRow({
   onChange, onSave, onReplace, onRemove, onCancel,
 }: ApiKeyRowProps) {
   const t = useT()
+  const [asking, setAsking] = useState(false)
+  useEffect(() => { if (!replacingKey) setAsking(false) }, [replacingKey])
   const keyLabel = label ?? t('simple.polish.keyLabel')
   const error = secretError && <Message>{secretError}</Message>
   if (keySaved !== false && !replacingKey) {
@@ -42,6 +45,20 @@ export function ApiKeyRow({
         </SettingRow>
         {error}
       </>
+    )
+  }
+  // A key cannot be shown or brought back, so this is one of the few things that ask first.
+  if (replacingKey && asking) {
+    return (
+      <div className="simple-field" role="group" aria-labelledby={`${id}-ask`}
+        onKeyDown={(event) => { if (event.key === 'Escape') setAsking(false) }}>
+        <p id={`${id}-ask`}>{t('simple.polish.keyRemoveAsk', { key: keyLabel })}</p>
+        <div className="simple-actions">
+          <Button variant="outline" className="simple-danger simple-apart" onClick={onRemove}>{t('simple.polish.keyRemove')}</Button>
+          <Button autoFocus variant="ghost" onClick={() => setAsking(false)}>{t('simple.polish.keyCancel')}</Button>
+        </div>
+        {error}
+      </div>
     )
   }
   return (
@@ -72,7 +89,7 @@ export function ApiKeyRow({
       </div>
       {replacingKey && (
         <div className="simple-actions">
-          <Button variant="outline" className="simple-danger" onClick={onRemove}>{t('simple.polish.keyRemove')}</Button>
+          <Button variant="outline" className="simple-danger simple-apart" onClick={() => setAsking(true)}>{t('simple.polish.keyRemove')}</Button>
           <Button variant="ghost" onClick={onCancel}>{t('simple.polish.keyCancel')}</Button>
         </div>
       )}

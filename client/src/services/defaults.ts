@@ -50,6 +50,7 @@ export const DEFAULTS: Record<string, unknown> = {
   // raw | light | smart. AI gets about 2 s, then the recognised text is inserted.
   polishStyle: 'smart',
   vocabulary: [],
+  'firstRun.step': '', // '' | 'try' | 'key' | 'done', see simple/firstRun.ts
   handsFreeHoldTipShown: true,
   // 语音翻译 / 随便问。只收组合键；设了就是开启，留空 = 关闭（没有单独的开关）。
   shortcutTranslate: '',

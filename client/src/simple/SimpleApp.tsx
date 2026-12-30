@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { Minus, X } from 'lucide-react'
 import { buildMicOptions } from '@/features/settings/utils'
 import { useT } from '@/i18n/useT'
@@ -11,6 +12,7 @@ import { initAiEnabled } from '@/stores/aiEnabled'
 import { applyTheme } from '@/themes'
 import { DictationTab } from './DictationTab'
 import { DictionaryTab } from './DictionaryTab'
+import { useFirstRun } from './firstRun'
 import { GeneralTab } from './GeneralTab'
 import { QUOTA_WARNING } from '@/services/transcription/quotaFallback'
 import { NATIVE_MIC_KEY, useLowMemoryMode } from './nativeMode'
@@ -46,6 +48,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
   const [aiWarning, setAiWarning] = useState<AiAccessWarning | null>(null)
 
   const { state: modelState, download: downloadModel } = useSpeechModel()
+  const firstRun = useFirstRun(modelState.kind)
   const tabButtonRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
     dictation: null,
     polish: null,
@@ -224,7 +227,12 @@ export default function SimpleApp({ native }: { native: boolean }) {
               native={native}
               lowMemory={lowMemory}
               modelState={modelState}
-              onDownloadModel={() => { void downloadModel() }}
+              onDownloadModel={() => { firstRun.send({ type: 'download' }); void downloadModel() }}
+              firstRun={firstRun}
+              onAddKey={() => {
+                flushSync(() => setActiveTab('polish'))
+                document.getElementById('ai-api-key')?.focus()
+              }}
               dictateKey={dictateKey}
               editKey={editKey}
               mic={mic}
@@ -233,7 +241,8 @@ export default function SimpleApp({ native }: { native: boolean }) {
               onChangeMic={(value) => { void changeMic(value) }}
             />
           )}
-          {id === 'polish' && <PolishTab warning={aiWarning} onClearWarning={clearAiWarning} />}
+          {id === 'polish' && <PolishTab warning={aiWarning} onClearWarning={clearAiWarning}
+            onKeySaved={() => firstRun.send({ type: 'keySaved' })} />}
           {id === 'dictionary' && <DictionaryTab />}
           {id === 'general' && (
             <GeneralTab

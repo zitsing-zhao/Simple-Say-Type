@@ -8,10 +8,14 @@ import { parseVocabulary, VOCABULARY_KEY, type VocabularyEntry } from '@/service
 import { refreshRecorderSettings } from '@/services/recorder'
 import { getSetting, setSetting } from '@/services/store'
 import {
+  describeRemoval,
   mergeAliases,
+  removedIndex,
   removeVocabularyEntry,
+  restoreVocabularyEntry,
   upsertVocabularyEntry,
   validateVocabularyDraft,
+  type RemovedEntry,
   type VocabularyValidationError,
 } from './dictionaryModel'
 import { CardGroup, Message, PageHeading, SectionLabel } from './SettingPrimitives'
@@ -24,6 +28,8 @@ interface EditorState {
   match: 'always' | 'context'
   error: VocabularyValidationError | null
 }
+
+const UNDO_MS = 8000
 
 const emptyEditor = (): EditorState => ({
   editingId: null,
@@ -39,6 +45,7 @@ export function DictionaryTab() {
   const [entries, setEntries] = useState<VocabularyEntry[]>([])
   const [loaded, setLoaded] = useState(false)
   const [editor, setEditor] = useState<EditorState | null>(null)
+  const [removed, setRemoved] = useState<RemovedEntry | null>(null)
 
   useEffect(() => {
     let active = true
@@ -49,6 +56,12 @@ export function DictionaryTab() {
     })
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    if (!removed) return
+    const timer = window.setTimeout(() => setRemoved(null), UNDO_MS)
+    return () => window.clearTimeout(timer)
+  }, [removed])
 
   const saveEntries = async (next: VocabularyEntry[]) => {
     setEntries(next)
@@ -110,13 +123,22 @@ export function DictionaryTab() {
     }
     const next = upsertVocabularyEntry(entries, check.value, editor.editingId)
     setEditor(null)
+    // The same term is back, so there is nothing left to undo.
+    if (removed && !validateVocabularyDraft(removed.entry, next).ok) setRemoved(null)
     await saveEntries(next)
   }
 
   const handleDelete = async (id: string) => {
     if (editor?.editingId === id) setEditor(null)
     const next = removeVocabularyEntry(entries, id)
+    setRemoved(describeRemoval(entries, id))
     await saveEntries(next)
+  }
+
+  const handleUndo = async () => {
+    if (!removed) return
+    setRemoved(null)
+    await saveEntries(restoreVocabularyEntry(entries, removed))
   }
 
   const countLabel = entries.length === 1
@@ -187,7 +209,7 @@ export function DictionaryTab() {
 
       <div className="simple-actions">
         {editor.editingId && (
-          <Button variant="outline" className="simple-danger" onClick={() => { void handleDelete(editor.editingId!) }}>
+          <Button variant="outline" className="simple-apart" onClick={() => { void handleDelete(editor.editingId!) }}>
             {t('simple.dict.remove')}
           </Button>
         )}
@@ -204,6 +226,37 @@ export function DictionaryTab() {
     </Button>
   )
 
+  // Where the term was, so it is seen without looking for it.
+  const undoRow = removed && (
+    <div key="undo" className="simple-row" role="status">
+      <p>{t('simple.dict.removed', { term: removed.entry.term })}</p>
+      <Button autoFocus variant="outline" onClick={() => { void handleUndo() }}>{t('simple.dict.undo')}</Button>
+    </div>
+  )
+
+  const rows = entries.map((entry) => editor?.editingId === entry.id ? <Fragment key={entry.id}>{form}</Fragment> : (
+    <div key={entry.id} className="simple-row">
+      <div className="min-w-0">
+        <b>{entry.term}</b>
+        {entry.aliases.length > 0 && (
+          <p className="simple-heard">
+            {t('simple.dict.heard', { aliases: entry.aliases.join(', ') })}
+            {t(entry.match === 'context' ? 'simple.dict.heardContext' : 'simple.dict.matchAlways')}
+          </p>
+        )}
+      </div>
+      <IconButton
+        label={t('simple.dict.editAria', { term: entry.term })}
+        size="md"
+        className="simple-row-icon"
+        onClick={() => openEdit(entry)}
+      >
+        <Pencil aria-hidden />
+      </IconButton>
+    </div>
+  ))
+  if (removed) rows.splice(removedIndex(entries, removed), 0, undoRow!)
+
   return (
     <>
       <PageHeading>{t('simple.tab.dictionary')}</PageHeading>
@@ -216,6 +269,8 @@ export function DictionaryTab() {
 
       {editor && !editor.editingId && <CardGroup>{form}</CardGroup>}
 
+      {rows.length > 0 && <CardGroup divided>{rows}</CardGroup>}
+
       {loaded && entries.length === 0 && !editor && (
         <CardGroup className="simple-dict-empty">
           <p>{t('simple.dict.emptyNote')}</p>
@@ -223,32 +278,6 @@ export function DictionaryTab() {
             Cloud<ArrowRight size={16} aria-hidden /><b>Claude</b>
           </p>
           {addButton}
-        </CardGroup>
-      )}
-
-      {entries.length > 0 && (
-        <CardGroup divided>
-          {entries.map((entry) => editor?.editingId === entry.id ? <Fragment key={entry.id}>{form}</Fragment> : (
-            <div key={entry.id} className="simple-row">
-              <div className="min-w-0">
-                <b>{entry.term}</b>
-                {entry.aliases.length > 0 && (
-                  <p className="simple-heard">
-                    {t('simple.dict.heard', { aliases: entry.aliases.join(', ') })}
-                    {t(entry.match === 'context' ? 'simple.dict.heardContext' : 'simple.dict.matchAlways')}
-                  </p>
-                )}
-              </div>
-              <IconButton
-                label={t('simple.dict.editAria', { term: entry.term })}
-                size="md"
-                className="simple-row-icon"
-                onClick={() => openEdit(entry)}
-              >
-                <Pencil aria-hidden />
-              </IconButton>
-            </div>
-          ))}
         </CardGroup>
       )}
     </>

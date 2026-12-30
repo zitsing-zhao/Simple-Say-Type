@@ -201,6 +201,8 @@ It names the key the user has chosen. Two lines at most, both at normal size. Wh
 
 **First run.** Three steps, each skippable except the first: download the speech model; try it in a box in the window; add a key for polish. Don't show a tour, and don't ask for an API key before the first dictation has worked.
 
+The steps take the place of the status block, and Advanced stays away until they are over, so the tab still fits. Only dictated text moves the box to the next step, not typed text. The words stay in the box, because they are the proof. Skipping the box ends the first run: it never leads to the question for a key. Whoever already has the speech model never sees it.
+
 ## 6. Parts
 
 ![Buttons, switches, menus and fields in every state](design/images/parts.png)
@@ -217,7 +219,7 @@ It names the key the user has chosen. Two lines at most, both at normal size. Wh
 | Text field | Free text | A label above it. No help text below it; only a problem appears there, at normal size. The placeholder is an example, never the label |
 | Key cap | A key to press | One per combination: `Ctrl + Win`. Windows names |
 | Problem message | Something is wrong in this tab | At the top or next to the cause. Icon, words, one button that fixes it. Stays until fixed |
-| Undo message | Something was just deleted | "Kubernetes removed" and **Undo**, for 8 seconds |
+| Undo message | Something was just deleted | "Kubernetes removed" and **Undo**, for 8 seconds, in the place where it was |
 | Dialog | A decision that must come first | Avoid. Esc and Cancel always close it |
 | Tooltip | The name of an icon button | Never holds information that is found nowhere else |
 
@@ -229,7 +231,7 @@ It names the key the user has chosen. Two lines at most, both at normal size. Wh
 
 **Empty lists.** One line on what goes here, one real example, one button.
 
-**Deleting.** Prefer Undo to "Are you sure?". Ask first only where undoing is impossible, such as removing a saved key.
+**Deleting.** Prefer Undo to "Are you sure?". Ask first only where undoing is impossible, such as removing a saved key. The question then takes the place of the row, says what is lost, and starts on Cancel.
 
 ## 7. Floating bar
 
@@ -387,10 +389,7 @@ Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for ed
 
 **Step 3: floating bar.** Done in alpha.9, in both versions: one line at 14 px, "Edit" inside the bar, the working ring, minutes and seconds, new display times and words, captions without an empty box, and the result card with its title, reason and buttons. The bar no longer names the microphone. Alpha.9 also keeps every tab ready, so a switch never shows a default before the saved choice.
 
-**Step 4: behavior**
-
-- Removing a term still has no Undo, and removing a key does not ask first.
-- First run as in section 5.
+**Step 4: behavior.** Done in alpha.10: Undo for a removed term, a question before a saved key is removed (all three keys), and the first run as in section 5. For its box, holding the key and letting go now also works while the app's own window has the focus. Remove in the term editor is no longer red, because it can be undone.
 
 **Step 5: safety net**
 

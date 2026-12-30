@@ -59,7 +59,7 @@ export class InsertionController {
       const fresh = await this.paste.getProbeResult()
       if (!opts.isCurrent()) return STALE
       const sameWindow = fresh.hwnd === capturedProbe.hwnd && fresh.hwnd !== '0'
-      const adopted = sameWindow && fresh.editable && !fresh.isCurrentAppProcess
+      const adopted = sameWindow && fresh.editable
       reprobe = { gate: fresh.gate, editable: fresh.editable, sameWindow, adopted }
       addRuntimeEvent('info', 'recorder', 'Re-probed target after no_signal', {
         runId,
