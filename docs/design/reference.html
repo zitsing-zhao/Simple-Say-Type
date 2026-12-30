@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Simple Say Type design reference</title>
+<!--
+  The visual half of docs/DESIGN_GUIDELINE.md. Open it in Edge or Chrome; it needs no build.
+  It shows the target design, not the current app. The values below are the approved ones: change
+  them here first, check the contrast table at the end, then change the app.
+  Variable names are the ones the app already uses in simple.css and overlay.css.
+-->
+<style>
+:root, [data-theme=light] {
+  --background: #f4f8f6;        /* window */
+  --card: #e8f0ec;              /* groups of rows */
+  --panel: #cfe8dd;             /* the status block, nothing else */
+  --input-bg: #f9fcfa;          /* fields, menus, key caps */
+  --foreground: #16201c;
+  --muted-foreground: #4a5a53;
+  --divider: #d3dfd9;           /* decoration only */
+  --input-border: #6f8179;      /* edge of anything you can operate */
+  --primary: #176b55;
+  --primary-foreground: #ffffff;
+  --ring: #176b55;
+  --success-strong: #176b55;
+  --warning-strong: #7a4f00;
+  --destructive-strong: #b3202f;
+}
+[data-theme=dark] {
+  --background: #121916;
+  --card: #1d2723;
+  --panel: #1f4336;
+  --input-bg: #26322d;
+  --foreground: #e6efea;
+  --muted-foreground: #a8b9b1;
+  --divider: #2c3a34;
+  --input-border: #7b8f85;
+  --primary: #8ad6ba;
+  --primary-foreground: #08382a;
+  --ring: #8ad6ba;
+  --success-strong: #8ad6ba;
+  --warning-strong: #f2c46d;
+  --destructive-strong: #ff9b9f;
+}
+:root {
+  /* The floating bar is dark in both Windows modes. */
+  --overlay-bg: #18211d;
+  --overlay-surface: #26322d;
+  --overlay-border: #51645b;
+  --overlay-text: #eef5f1;
+  --overlay-text-muted: #adbeb6;
+  --overlay-recording: #ff6b78;
+  --overlay-error: #ff9b9f;
+  --overlay-warning: #f2c46d;
+  --overlay-accent: #8ad6ba;
+  --overlay-on-accent: #08382a;
+
+  --radius-small: 4px;          /* key caps, tags */
+  --radius-field: 10px;         /* fields, menus */
+  --radius-group: 16px;         /* groups, status block, caption, card, dialog */
+  --radius-full: 999px;         /* buttons, switches, style choice, the bar */
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  --font: "Palatino Linotype", Palatino, "Noto Serif SC", "Microsoft YaHei UI", serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0 }
+html, .content { scrollbar-width: none }   /* scrolls, but never draws a bar */
+body { font: 400 14px/20px var(--font); background: #dfe3e1; color: #16201c; padding: 28px; max-width: 1920px; margin: auto }
+h1 { font-size: 28px; line-height: 36px }
+h2 { font-weight: 700; font-size: 20px; line-height: 28px; margin: 36px 0 14px }
+.sheet { padding: 28px; border-radius: 16px; margin-bottom: 20px }
+.sheet[data-theme=light] { background: #c9d2ce } .sheet[data-theme=dark] { background: #000 }
+.windows { display: grid; grid-template-columns: repeat(4, 440px); gap: 16px; justify-content: center }
+@media (max-width: 1910px) { .windows { grid-template-columns: repeat(2, 440px) } }
+@media (max-width: 1000px) { .windows { grid-template-columns: 440px } }
+svg { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none }
+
+/* Window */
+.window { width: 440px; height: 640px; background: var(--background); color: var(--foreground); border-radius: 8px; overflow: hidden; box-shadow: 0 6px 20px #0003; display: flex; flex-direction: column }
+.titlebar { flex: none; height: 44px; display: flex; align-items: center; gap: 8px; padding-inline: 20px 6px; font-weight: 700 }
+.titlebar .mark { width: 20px; height: 20px; border-radius: 5px; background: #176b55; color: #fff; display: grid; place-items: center }
+.titlebar .controls { margin-left: auto; display: flex; color: var(--muted-foreground) }
+.titlebar .controls span { width: 36px; height: 32px; display: grid; place-items: center }
+.tabs { flex: none; display: flex; gap: 24px; height: 40px; padding-inline: 20px; border-bottom: 1px solid var(--divider) }
+.tab { height: 40px; line-height: 38px; border-bottom: 2px solid transparent; color: var(--muted-foreground) }
+.tab.on { font-weight: 700; color: var(--foreground); border-color: var(--primary) }
+.content { flex: 1; overflow-y: auto; padding: 16px 20px }
+
+/* Groups and rows */
+.label { font-weight: 700; margin: 16px 0 8px; padding-left: 16px;   /* in line with the text in the group */
+  display: flex; justify-content: space-between; align-items: center }
+.label:first-child { margin-top: 0 }
+.group { background: var(--card); border-radius: var(--radius-group) }
+.row { min-height: 52px; margin-inline: 16px; padding-block: 8px; display: flex; align-items: center; justify-content: space-between; gap: 16px }
+.row + .row { border-top: 1px solid var(--divider) }
+.muted { color: var(--muted-foreground) }
+.heard { font-size: 12px; line-height: 16px; margin-top: 4px; color: var(--muted-foreground) }   /* Vocabulary only */
+.advanced { min-height: 44px }
+.advanced .muted { margin-left: auto }
+.value { display: flex; align-items: center; gap: 12px }
+.good { color: var(--success-strong); display: inline-flex; align-items: center; gap: 4px }
+.status { background: var(--panel); border-radius: var(--radius-group); padding: 14px 16px; display: flex; gap: 12px }
+.status b, b { font-weight: 700 }
+.status p + p { margin-top: 4px }
+
+/* Controls */
+.select, .input { height: 32px; border: 1px solid var(--input-border); border-radius: var(--radius-field); background: var(--input-bg); padding: 0 10px 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 6px }
+.select { width: 164px } .input { width: 100% }
+.select svg { color: var(--muted-foreground) }
+.placeholder { color: var(--muted-foreground) }
+.input.bad { border-color: var(--destructive-strong); box-shadow: inset 0 0 0 1px var(--destructive-strong) }
+.message { display: flex; gap: 6px; margin-top: 6px; color: var(--destructive-strong) } .message svg { margin-top: 2px; flex: none }
+.button { height: 32px; border-radius: var(--radius-full); padding: 0 16px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; border: 1px solid transparent; position: relative; overflow: hidden }
+.button.primary { background: var(--primary); color: var(--primary-foreground); font-weight: 700 }
+.button.outline { border-color: var(--input-border) }
+.button.text { padding-inline: 12px }
+.button.danger { color: var(--destructive-strong); border-color: currentColor }
+.hover::after, .pressed::after { content: ""; position: absolute; inset: 0; background: currentColor; opacity: .08 } .pressed::after { opacity: .12 }
+.focus { outline: 2px solid var(--ring); outline-offset: 2px }
+.off { opacity: .5 }
+.icon { width: 32px; height: 32px; margin-right: -8px;   /* the drawing, not its 32 px target, lines up */
+  display: grid; place-items: center; border-radius: 50%; color: var(--muted-foreground) }
+.switch { width: 40px; height: 22px; border-radius: 11px; border: 1.5px solid var(--input-border); position: relative; flex: none; background: var(--input-bg) }
+.switch::after { content: ""; position: absolute; left: 4px; top: 3.5px; width: 12px; height: 12px; border-radius: 50%; background: var(--input-border) }
+.switch.on { background: var(--primary); border-color: var(--primary) } .switch.on::after { left: 19px; top: 1.5px; width: 16px; height: 16px; background: var(--primary-foreground) }
+.choices { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--card); border-radius: var(--radius-full); text-align: center }
+.choices span { height: 36px; line-height: 36px; border-radius: var(--radius-full) } .choices .on { background: var(--primary); color: var(--primary-foreground); font-weight: 700 }
+kbd { font: 400 12px/16px var(--font); display: inline-block; padding: 1px 6px; border: 1px solid var(--input-border); border-radius: var(--radius-small); background: var(--input-bg); color: var(--foreground); white-space: nowrap }
+.link { display: flex; align-items: center; gap: 4px }
+
+/* Floating bar */
+.states { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px }
+.state { grid-column: span 2 }
+.state > p { margin-bottom: 6px } .state .stage { height: 88px; border-radius: 12px; display: grid; grid-template-columns: 1fr 1fr; place-items: center; background: linear-gradient(90deg, #fff 50%, #0c0f0e 50%) }
+.state.wide { grid-column: span 3 } @media (max-width: 1300px) { .state, .state.wide { grid-column: 1 / -1 } } .wide .stage { height: 270px; grid-template-columns: 1fr }
+.bar { height: 36px; border-radius: var(--radius-full); padding: 0 14px; display: flex; align-items: center; gap: 8px; white-space: nowrap; background: var(--overlay-bg); color: var(--overlay-text); box-shadow: inset 0 0 0 1px var(--overlay-border), 0 4px 12px #0004 }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--overlay-recording) } .dot.wait { background: none; box-shadow: inset 0 0 0 1.5px var(--overlay-text-muted) }
+.wave { display: flex; gap: 2px; align-items: center; height: 16px } .wave i { width: 2px; border-radius: 1px; background: var(--overlay-text-muted) }
+.time { min-width: 30px; text-align: right; color: var(--overlay-text-muted); font-variant-numeric: tabular-nums } .warn { color: var(--overlay-warning) } .err { color: var(--overlay-error) }
+.stack { display: grid; justify-items: center; gap: 8px }
+.caption, .result { background: var(--overlay-bg); color: var(--overlay-text); border-radius: var(--radius-group); box-shadow: inset 0 0 0 1px var(--overlay-border), 0 4px 12px #0004 }
+.caption { width: 440px; padding: 10px 16px; line-height: 24px } .result { width: 520px; padding: 16px }
+.result .text { background: var(--overlay-surface); border-radius: var(--radius-field); padding: 10px 12px; line-height: 24px; margin: 12px 0 }
+.result .actions { display: flex; justify-content: flex-end; gap: 8px } .result .button.primary { background: var(--overlay-accent); color: var(--overlay-on-accent) } .result .button.outline { border-color: var(--overlay-text-muted) }
+
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 620px), 1fr)); gap: 20px }
+.parts { background: var(--background); color: var(--foreground); border-radius: 16px; padding: 24px; display: grid; grid-template-columns: 130px 1fr; gap: 18px 16px; align-items: center }
+.parts > div { display: flex; flex-wrap: wrap; gap: 14px; align-items: center }
+table { border-collapse: collapse; background: #fff; border-radius: 12px; width: 100% } td, th { text-align: left; padding: 6px 12px; border-top: 1px solid #dfe3e1; vertical-align: middle } th { font-weight: 700; border: 0 }
+.swatch { display: inline-block; width: 44px; text-align: center; border-radius: 4px; margin-right: 8px } .fail { background: #b3202f; color: #fff }
+</style>
+<body>
+<h1>Simple Say Type design reference</h1>
+<p>The target design. The rules are in DESIGN_GUIDELINE.md.</p>
+<h2>Settings, light</h2><div class="sheet" data-theme="light" id="light"></div>
+<h2>Settings, dark</h2><div class="sheet" data-theme="dark" id="dark"></div>
+<h2>Floating bar, on a light and a dark screen</h2><div class="states" id="states"></div>
+<h2>Parts and states</h2><div class="two" id="parts"></div>
+<h2>Contrast, measured from the values in this file</h2><div class="two" id="contrast"></div>
+<script>
+const svg = (size, d, box = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 ${box} ${box}" aria-hidden="true">${d}</svg>`
+const icon = {
+  mark: svg(12, '<path d="M2 7v2M5 4v8M8 2v12M11 4v8M14 7v2"/>'),
+  down: svg(14, '<path d="M4 6l4 4 4-4"/>'), up: svg(14, '<path d="M4 10l4-4 4 4"/>'),
+  ok: svg(20, '<circle cx="8" cy="8" r="7" fill="currentColor" stroke="none"/><path d="M5 8.2l2.1 2.1L11 6.2" stroke="var(--panel)"/>'),
+  tick: svg(14, '<path d="M3 8.5l3.2 3.2L13 5"/>'), plus: svg(14, '<path d="M8 3v10M3 8h10"/>'),
+  alert: svg(16, '<circle cx="8" cy="8" r="6.5"/><path d="M8 4.8v3.7M8 11v.1"/>'),
+  warn: svg(16, '<path d="M8 2.2l6.2 11H1.8zM8 6.5v3M8 11.4v.1"/>'),
+  edit: svg(16, '<path d="M3 13l.7-2.8 7-7 2.1 2.1-7 7z"/>'), 
+  out: svg(14, '<path d="M5 11l6-6M6 5h5v5"/>'), min: svg(14, '<path d="M3 8h10"/>'), close: svg(14, '<path d="M4 4l8 8M12 4l-8 8"/>'),
+  busy: svg(14, '<circle cx="8" cy="8" r="6" stroke="var(--overlay-border)"/><path d="M8 2a6 6 0 0 1 6 6" stroke="var(--overlay-text)"/>'),
+}
+const row = (title, control = '') => `<div class="row"><div>${title}</div>${control}</div>`
+const good = (text) => `<span class="good">${icon.tick}${text}</span>`
+const value = (...parts) => `<span class="value">${parts.join('')}</span>`
+const term = (name, heard, when) => row(`<b>${name}</b><p class="heard">Heard as “${heard}” · ${when}</p>`, `<span class="icon">${icon.edit}</span>`)
+const select = (text) => `<div class="select">${text}${icon.down}</div>`
+const button = (kind, text, extra = '') => `<span class="button ${kind} ${extra}">${text}</span>`
+const toggle = (on, extra = '') => `<span class="switch ${on ? 'on' : ''} ${extra}"></span>`
+const group = (...rows) => `<div class="group">${rows.join('')}</div>`
+const advanced = (note = '') => `<div class="group"><div class="row advanced">Advanced<span class="muted">${note}</span>${icon.down}</div></div>`
+const label = (text, side = '') => `<div class="label">${text}${side}</div>`
+const gap = '<div style="height:12px"></div>'
+const tabs = {
+  Dictation: `<div class="status"><span style="color:var(--success-strong)">${icon.ok}</span><div><p><b>Ready</b></p><p>Tap or hold <kbd>Right Alt</kbd> and speak. <kbd>Esc</kbd> cancels.</p></div></div>
+    ${label('Shortcuts')}${group(row('Dictate', select('Right Alt')), row('Edit selected text', select('Right Alt + Space')))}
+    ${label('Speech')}${group(row('Microphone', select('Automatic')), row('Recognize speech', select('On this PC')))}${gap}${advanced()}`,
+  Polish: `${label('Style')}<div class="choices"><span>Raw</span><span class="on">Light</span><span>Smart</span></div>
+    <div class="group" style="margin-top:8px;padding:12px 16px">Fixes punctuation, fillers and repeats.</div>
+    ${label('AI provider')}${group(row('Provider', select('Groq')), row('API key', value(good('Saved'), button('outline', 'Replace'))), row('Connection', value(good('Works'), button('outline', 'Test'))))}${gap}${advanced('Paid backup on')}`,
+  Vocabulary: `${label('3 terms', button('primary', icon.plus + 'Add term'))}${group(term('Claude', 'Cloud, Clawed', 'Use context'), term('Kubernetes', 'Cooper Netties', 'Always replace'), term('QwenCloud', 'Queen Cloud', 'Always replace'))}`,
+  General: `${group(row('Start with Windows', toggle(true)))}${gap}<div class="group"><div class="row advanced">Advanced${icon.up}</div>${row('Low-memory mode (experimental)', toggle(true))}${row('Unload speech model after', select('10 minutes'))}</div>
+    ${label('About')}${group(row('Version', '<span class="muted">0.4.0-alpha.5</span>'), row('Adapted from SayIt', `<span class="icon">${icon.out}</span>`), row('Source code (AGPL-3.0)', `<span class="icon">${icon.out}</span>`))}`,
+}
+const win = (name) => `<div class="window"><div class="titlebar"><span class="mark">${icon.mark}</span>Simple Say Type<span class="controls"><span>${icon.min}</span><span>${icon.close}</span></span></div><div class="tabs">${Object.keys(tabs).map((t) => `<span class="tab ${t === name ? 'on' : ''}">${t}</span>`).join('')}</div><div class="content">${tabs[name]}</div></div>`
+for (const id of ['light', 'dark']) document.getElementById(id).innerHTML = `<div class="windows">${Object.keys(tabs).map(win).join('')}</div>`
+
+const wave = (level) => `<span class="wave">${[5, 9, 14, 8, 16, 11, 6, 12, 7, 4].map((h) => `<i style="height:${Math.max(3, h * level)}px"></i>`).join('')}</span>`
+const bar = (body) => `<div class="bar">${body}</div>`
+const state = (name, body, cls = '') => `<div class="state ${cls}"><p>${name}</p><div class="stage">${body}${cls ? '' : body}</div></div>`
+const live = '<span class="dot"></span>' + wave(1)
+document.getElementById('states').innerHTML = [
+  state('Starting: the microphone is not on yet', bar('<span class="dot wait"></span>' + wave(0) + '<span class="time">0:00</span>')),
+  state('Listening', bar(live + '<span class="time">0:17</span>')),
+  state('Listening, editing selected text', bar('<span class="dot"></span>Edit ' + wave(1) + '<span class="time">0:04</span>')),
+  state('Working, style Raw', bar(icon.busy + 'Finishing')),
+  state('Working, style Light or Smart', bar(icon.busy + 'Polishing')),
+  state('Attention while listening', bar('<span class="dot"></span>' + wave(.2) + `<span class="warn">No sound detected</span>`)),
+  state('Near the time limit', bar(live + '<span class="warn time">0:45 left</span>')),
+  state('Done without text', bar('Canceled')),
+  state('Problem', bar(`<span class="err" style="display:flex">${icon.alert}</span>Microphone not available`)),
+  state('Listening with captions', `<div class="stack"><div class="caption">讨论第二季度的计划。<br>Next steps: update the API reference and review the Windows build. 最后，请在周五之前给我反馈。</div>${bar(live + '<span class="time">0:17</span>')}</div>`, 'wide'),
+  state('Text that could not be inserted', `<div class="result"><b>Not inserted</b><p style="color:var(--overlay-text-muted)">You moved to another window. Your text is here.</p><div class="text">The meeting starts at 10:30. 请确认会议时间和地点，然后把新的议程发给大家。</div><div class="actions">${button('outline', 'Close')}${button('primary', 'Copy')}</div></div>`, 'wide'),
+].join('')
+
+const parts = `<p>Main button</p><div>${button('primary', 'Add term')}${button('primary', 'Hover', 'hover')}${button('primary', 'Pressed', 'pressed')}${button('primary', 'Focus', 'focus')}${button('primary', 'Disabled', 'off')}</div>
+  <p>Other button</p><div>${button('outline', 'Replace')}${button('outline', 'Hover', 'hover')}${button('outline', 'Focus', 'focus')}${button('text', 'Cancel')}${button('danger', 'Remove key')}</div>
+  <p>Switch</p><div>${toggle(false)}${toggle(true)}${toggle(true, 'focus')}${toggle(false, 'off')}${toggle(true, 'off')}</div>
+  <p>Menu</p><div>${select('Right Alt')}<div class="select focus">Right Alt + Space${icon.down}</div></div>
+  <p>Text field</p><div style="display:grid;grid-template-columns:1fr 1fr;align-items:start"><div><div class="input"><span class="placeholder">sk-…</span></div></div><div><div class="input bad">250</div><p class="message">${icon.alert}Enter an amount from 0.01 to 100.00.</p></div></div>
+  <p>Style choice</p><div class="choices" style="display:grid;gap:0"><span>Raw</span><span class="on">Light</span><span>Smart</span></div>
+  <p>Problem in a tab</p><div class="group" style="padding:12px 16px;flex-wrap:nowrap"><span style="color:var(--destructive-strong);display:flex">${icon.alert}</span><span>Groq did not accept the API key. Dictation still works, without polish.</span>${button('outline', 'Replace key')}</div>`
+document.getElementById('parts').innerHTML = ['light', 'dark'].map((t) => `<div class="parts" data-theme="${t}">${parts}</div>`).join('')
+
+// Contrast: [text or edge, surface it sits on, minimum]
+const surfaces = ['--background', '--card', '--panel', '--input-bg']
+const pairs = [
+  ...surfaces.map((s) => ['--foreground', s, 4.5]), ...['--background', '--card', '--input-bg'].map((s) => ['--muted-foreground', s, 4.5]),
+  ['--primary-foreground', '--primary', 4.5], ['--success-strong', '--card', 4.5], ['--warning-strong', '--card', 4.5], ['--destructive-strong', '--card', 4.5], ['--destructive-strong', '--background', 4.5],
+  ...['--background', '--card', '--input-bg'].map((s) => ['--input-border', s, 3]), ['--primary', '--background', 3], ['--primary', '--card', 3], ['--success-strong', '--panel', 3], ['--ring', '--card', 3],
+]
+const overlayPairs = [['--overlay-text', '--overlay-bg', 4.5], ['--overlay-text', '--overlay-surface', 4.5], ['--overlay-text-muted', '--overlay-bg', 4.5], ['--overlay-error', '--overlay-bg', 4.5], ['--overlay-warning', '--overlay-bg', 4.5], ['--overlay-recording', '--overlay-bg', 3], ['--overlay-on-accent', '--overlay-accent', 4.5]]
+const light = (hex) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b }
+const ratio = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + .05) / (y + .05) }
+window.contrastFailures = []
+const table = (title, root, list) => { const css = getComputedStyle(root), get = (n) => css.getPropertyValue(n).trim(); return `<div><table><tr><th>${title}</th><th>on</th><th>ratio</th><th>needs</th></tr>${list.map(([a, b, min]) => { const r = ratio(get(a), get(b)), bad = r < min; if (bad) window.contrastFailures.push(`${title} ${a} on ${b}: ${r.toFixed(2)} < ${min}`); return `<tr><td><span class="swatch" style="background:${get(b)};color:${get(a)}">Aa</span>${a.slice(2)}</td><td>${b.slice(2)}</td><td class="${bad ? 'fail' : ''}">${r.toFixed(2)}</td><td>${min}</td></tr>` }).join('')}</table></div>` }
+document.getElementById('contrast').innerHTML = table('Light', document.getElementById('light'), pairs) + table('Dark', document.getElementById('dark'), pairs) + table('Floating bar', document.documentElement, overlayPairs)
+</script>
+</body>
+</html>
