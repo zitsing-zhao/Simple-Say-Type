@@ -390,7 +390,7 @@ export default function Overlay() {
   // Quiet mode pill only for non-default voice actions (e.g. Edit selection); no mic name flashing.
   const showModeHint = Boolean(modeLabel.trim() && (visuallyListening || state === 'thinking'))
 
-  const { text: timerText, countdown: inCountdown, remainingSec } = useMemo(
+  const { text: timerText, countdown: inCountdown } = useMemo(
     () => formatRecordingTimer(elapsedSec),
     [elapsedSec],
   )
@@ -818,7 +818,6 @@ export default function Overlay() {
                       {showDuration && (
                         <span
                           className="simple-overlay-timer"
-                          data-urgent={inCountdown && remainingSec <= 10}
                           style={{ color: timerColor }}
                         >
                           {timerText}
@@ -849,7 +848,7 @@ export default function Overlay() {
                       <div className="overlay-progress-estimate absolute inset-0">
                         <div
                           className="overlay-progress-creep absolute inset-0 rounded-full"
-                          style={{ backgroundColor: 'var(--overlay-meter)' }}
+                          style={{ backgroundColor: 'var(--overlay-text-muted)' }}
                         />
                       </div>
                       <div className="overlay-progress-sheen absolute inset-y-0 left-0 rounded-full" aria-hidden />
@@ -865,7 +864,7 @@ export default function Overlay() {
 
                 {state === 'inserted' && (
                   <div className="flex items-center gap-1.5">
-                    <SuccessCheck className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-success)]" />
+                    <SuccessCheck className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-accent)]" />
                     <span className="whitespace-nowrap text-xs font-medium" style={{ color: 'var(--overlay-text)' }}>
                       {toastText || t('overlay.inserted')}
                     </span>
@@ -894,7 +893,7 @@ export default function Overlay() {
                   <div className="flex items-center gap-1.5">
                     {toastTone === 'success' ? (
                       <>
-                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-success)]" aria-hidden />
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--overlay-accent)]" aria-hidden />
                         <span className="whitespace-nowrap text-xs font-medium" style={{ color: 'var(--overlay-text)' }}>
                           {toastText}
                         </span>

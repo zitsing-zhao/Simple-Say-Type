@@ -81,7 +81,7 @@ export function CaptionBubble({ live, text, maxWidth = CAPTION_MAX_WIDTH_PX }: {
             <span
               className="ml-0.5 inline-block h-[1em] w-[1.5px] rounded-full align-middle"
               style={{
-                backgroundColor: 'var(--overlay-signal)',
+                backgroundColor: 'var(--overlay-text-muted)',
                 animation: reduceMotion ? undefined : 'caret-blink 1.1s ease-in-out infinite',
               }}
             />

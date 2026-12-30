@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
-import { AudioLines, Minus, X } from 'lucide-react'
+import { Minus, X } from 'lucide-react'
 import { open as openExternal } from '@tauri-apps/plugin-shell'
 import { buildMicOptions } from '@/features/settings/utils'
 import { useT } from '@/i18n/useT'
@@ -150,7 +150,11 @@ export default function SimpleApp({ native }: { native: boolean }) {
       <header className="simple-titlebar" style={drag} data-tauri-drag-region>
         <div className="simple-brand" data-tauri-drag-region>
           <span className="simple-brand-mark">
-            <AudioLines size={14} aria-hidden />
+            {/* Same drawing as the app icon: client/scripts/make-icons.py */}
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75"
+              strokeLinecap="round" aria-hidden>
+              <path d="M2 7v2M5 4v8M8 2v12M11 4v8M14 7v2" />
+            </svg>
           </span>
           <span>Simple Say Type</span>
         </div>
@@ -167,7 +171,6 @@ export default function SimpleApp({ native }: { native: boolean }) {
             type="button"
             onClick={() => { void bridge.close() }}
             aria-label={t('window.close')}
-            className="simple-window-close"
           >
             <X className="h-4 w-4" aria-hidden />
           </button>
@@ -191,7 +194,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
                 onClick={() => setActiveTab(id)}
                 className="simple-tab"
               >
-                <span className="whitespace-nowrap">{t(labelKey)}</span>
+                <span className="whitespace-nowrap" data-label={t(labelKey)}>{t(labelKey)}</span>
                 {id === 'dictation' && modelNeedsAttention && (
                   <span className="simple-tab-attention" aria-label="Speech model needs attention" />
                 )}
@@ -238,7 +241,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
       </main>
 
       <footer className="simple-footer">
-        <span className="font-mono">v{__APP_VERSION__}</span>
+        <span>v{__APP_VERSION__}</span>
         <span className="flex items-center gap-1.5">
           <button
             type="button"

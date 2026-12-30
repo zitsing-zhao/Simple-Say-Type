@@ -215,7 +215,7 @@ export function PolishTab({ warning, onClearWarning }: {
               provider: AI_PROVIDER_LIST.find((p) => p.id === warning.provider)?.label ?? warning.provider,
             })}
           </p>
-          <Button variant="ghost" size="xs" onClick={onClearWarning}>{t('simple.polish.warnDismiss')}</Button>
+          <Button variant="ghost" size="sm" onClick={onClearWarning}>{t('simple.polish.warnDismiss')}</Button>
         </div>
       )}
       <section aria-labelledby="polish-style-heading">
@@ -313,7 +313,7 @@ export function PolishTab({ warning, onClearWarning }: {
           />
 
           <div className="simple-test-row">
-            <div className="min-w-0 flex-1 text-xs leading-4" aria-live="polite">
+            <div className="min-w-0 flex-1 text-sm" aria-live="polite">
               {testState.kind === 'testing' && (
                 <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
@@ -321,7 +321,7 @@ export function PolishTab({ warning, onClearWarning }: {
                 </span>
               )}
               {testState.kind === 'ok' && (
-                <span className="inline-flex items-center gap-1.5 font-medium text-success-strong">
+                <span className="inline-flex items-center gap-1.5 text-success-strong">
                   <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
                   {t('simple.polish.testOk')}
                 </span>
@@ -341,7 +341,7 @@ export function PolishTab({ warning, onClearWarning }: {
 
             <Button
               variant="outline"
-              size="xs"
+              size="sm"
               disabled={testState.kind === 'testing' || !keySaved}
               onClick={() => { void handleTest() }}
             >

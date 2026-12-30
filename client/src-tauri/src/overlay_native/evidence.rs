@@ -24,16 +24,16 @@ const LONG: &str = "The meeting starts at 10:30. 请确认会议时间和地点�
 fn caption_tail_and_card_fit_their_line_limits() {
     let c = Canvas::new(SIZE { cx: 520, cy: 224 }, 1.).unwrap();
     let long = LONG.repeat(12);
-    let caption = c.layout(draw::tail(&long), Font(14., 400, false), 410., 24., None).unwrap();
+    let caption = c.layout(draw::tail(&long), Font(14., 400), 410., 24., None).unwrap();
     assert!(caption.height > 72. && caption.width <= 410.);
     assert!(draw::tail(&long).ends_with("给我反馈。"));
-    let preview = c.layout(draw::head(&long), Font(14., 400, false), 458., 24., Some(4)).unwrap();
+    let preview = c.layout(draw::head(&long), Font(14., 400), 458., 24., Some(4)).unwrap();
     assert!(preview.height <= 96. && preview.width <= 458.);
     for allow_app in [None, Some("Editor".to_owned())] {
         let allow = allow_app.is_some();
         let mut scene = Scene::new();
         scene.show(1, View::Card { hint: LONG.into(), text: long.clone(), allow_app }, None, Instant::now());
-        draw::render(&c, &scene, false, 0.).unwrap();
+        draw::render(&c, &scene, 0.).unwrap();
         let y = c.card_top.get() + 30.;
         assert!(c.card_top.get() >= 0.);
         assert!(draw::hit(&c, &scene, 250., y) == allow.then_some(Button::Allow));
@@ -143,15 +143,13 @@ fn shots() {
             scene.buttons.hover = Some(Button::Allow);
             scene.buttons.down = Some(Button::Allow);
         }
-        for (theme, dark) in [("light", false), ("dark", true)] {
-            for percent in [100, 150, 200] {
-                let scale = percent as f32 / 100.;
-                let c = Canvas::new(SIZE { cx: (w * scale) as i32, cy: (h * scale) as i32 }, scale).unwrap();
-                draw::render(&c, &scene, dark, 0.5).unwrap();
-                assert!(c.pixels().chunks_exact(4).any(|p| p[3] == 255));
-                assert_eq!(c.pixels()[3], 0);
-                png(&c, &folder.join(format!("{name}-{theme}-{percent}.png"))).unwrap();
-            }
+        for percent in [100, 150, 200] {
+            let scale = percent as f32 / 100.;
+            let c = Canvas::new(SIZE { cx: (w * scale) as i32, cy: (h * scale) as i32 }, scale).unwrap();
+            draw::render(&c, &scene, 0.5).unwrap();
+            assert!(c.pixels().chunks_exact(4).any(|p| p[3] == 255));
+            assert_eq!(c.pixels()[3], 0);
+            png(&c, &folder.join(format!("{name}-{percent}.png"))).unwrap();
         }
     }
 }

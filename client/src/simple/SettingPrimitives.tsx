@@ -1,13 +1,9 @@
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
-export function PageHeading({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
-  return (
-    <div className="simple-page-heading">
-      <h1>{children}</h1>
-      {aside}
-    </div>
-  )
+/** For screen readers. On screen the tab is the title. */
+export function PageHeading({ children }: { children: ReactNode }) {
+  return <h1 className="sr-only">{children}</h1>
 }
 
 export function SectionLabel({ children, className }: { children: ReactNode; className?: string }) {

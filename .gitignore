@@ -26,6 +26,7 @@ server/web/app-demo/
 
 # ── Client dev artifacts ──
 client/scripts/*
+!client/scripts/make-icons.py
 !client/scripts/check-i18n.mjs
 # 界面规范检查及其基线（run-tests.ps1 会调用）
 !client/scripts/check-ui.mjs

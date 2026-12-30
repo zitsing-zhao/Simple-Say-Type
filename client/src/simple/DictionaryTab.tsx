@@ -14,7 +14,7 @@ import {
   validateVocabularyDraft,
   type VocabularyValidationError,
 } from './dictionaryModel'
-import { CardGroup, PageHeading } from './SettingPrimitives'
+import { CardGroup, PageHeading, SectionLabel } from './SettingPrimitives'
 
 interface EditorState {
   editingId: string | null
@@ -131,12 +131,11 @@ export function DictionaryTab() {
 
   return (
     <>
-      <PageHeading aside={entries.length > 0 && <span className="simple-count">{countLabel}</span>}>
-        {t('simple.tab.dictionary')}
-      </PageHeading>
+      <PageHeading>{t('simple.tab.dictionary')}</PageHeading>
       {loaded && entries.length > 0 && !editor && (
         <div className="simple-dict-toolbar">
-          <Button className="simple-primary" size="sm" onClick={openAdd}>
+          <SectionLabel>{countLabel}</SectionLabel>
+          <Button size="sm" onClick={openAdd}>
             <Plus className="h-3.5 w-3.5" aria-hidden />
             {t('simple.dict.add')}
           </Button>
@@ -164,7 +163,7 @@ export function DictionaryTab() {
               onKeyDown={(e) => { if (e.key === 'Enter') void handleSubmit() }}
             />
             {errorText && (
-              <p id="dict-term-error" className="text-xs leading-4 text-destructive-strong" role="alert">
+              <p id="dict-term-error" className="text-sm text-destructive-strong" role="alert">
                 {errorText}
               </p>
             )}
@@ -202,11 +201,11 @@ export function DictionaryTab() {
               onKeyDown={handleAliasKeyDown}
               onBlur={commitAliasInput}
             />
-            <p className="text-2xs leading-4 text-muted-foreground">{t('simple.dict.aliasesHint')}</p>
+            <p className="text-xs leading-4 text-muted-foreground">{t('simple.dict.aliasesHint')}</p>
           </div>
 
           <div className="space-y-1.5">
-            <p id="dict-match-label" className="text-xs font-medium text-foreground">
+            <p id="dict-match-label" className="text-sm text-foreground">
               {t('simple.dict.matchLabel')}
             </p>
             <div role="radiogroup" aria-labelledby="dict-match-label" className="simple-dict-matches">
@@ -231,7 +230,7 @@ export function DictionaryTab() {
                       aria-describedby={`dict-match-${option.value}-note`}
                       onChange={() => setEditor({ ...editor, match: option.value })} />
                     <span className="min-w-0">
-                      <span className="block text-xs font-semibold">{option.title}</span>
+                      <span className="block text-sm">{option.title}</span>
                       <span id={`dict-match-${option.value}-note`} className="block text-xs text-muted-foreground">
                         {option.desc}
                       </span>
@@ -246,7 +245,7 @@ export function DictionaryTab() {
             <Button variant="ghost" size="sm" onClick={() => setEditor(null)}>
               {t('simple.dict.cancel')}
             </Button>
-            <Button className="simple-primary" size="sm" onClick={() => { void handleSubmit() }}>
+            <Button size="sm" onClick={() => { void handleSubmit() }}>
               {t('simple.dict.save')}
             </Button>
           </div>
@@ -260,7 +259,7 @@ export function DictionaryTab() {
           </div>
           <h2>{t('simple.dict.emptyTitle')}</h2>
           <p>{t('simple.dict.emptyNote')}</p>
-          <Button className="simple-primary mt-4" size="sm" onClick={openAdd}>
+          <Button className="mt-4" size="sm" onClick={openAdd}>
             <Plus className="h-3.5 w-3.5" aria-hidden />
             {t('simple.dict.add')}
           </Button>
@@ -299,14 +298,16 @@ export function DictionaryTab() {
               <div className="flex shrink-0 items-center gap-0.5">
                 <IconButton
                   label={t('simple.dict.editAria', { term: entry.term })}
-                  size="sm"
+                  size="md"
+                  className="rounded-full"
                   onClick={() => openEdit(entry)}
                 >
                   <Pencil className="h-3.5 w-3.5" aria-hidden />
                 </IconButton>
                 <IconButton
                   label={t('simple.dict.deleteAria', { term: entry.term })}
-                  size="sm"
+                  size="md"
+                  className="rounded-full"
                   tone="danger"
                   onClick={() => { void handleDelete(entry.id) }}
                 >

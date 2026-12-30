@@ -2,7 +2,7 @@
 
 Version 2, 2026-12-30, written against 0.4.0-alpha.5. New since version 1: Palatino Linotype, no small explanatory text, indented group labels, no scroll bar.
 
-This says how the app should look, behave and speak, and how to extend it. It describes the target. The app does not follow it yet; [section 12](#12-what-to-change-in-the-app) lists the differences.
+This says how the app should look, behave and speak, and how to extend it. It describes the target. The app follows it in part; [section 12](#12-what-to-change-in-the-app) lists what is left.
 
 - **To see the design:** open [design/reference.html](design/reference.html) in Edge or Chrome. It holds the exact colors and sizes, all four tabs in light and dark, every state of the floating bar, and a contrast table measured from its own values.
 - **When this document and the reference page disagree** on a value, the reference page is right. On a rule, this document is right.
@@ -30,7 +30,7 @@ These follow from them, and are easy to change if you disagree:
 
 - The floating bar has fully round ends, to match the buttons.
 - The caption box and the result card are always dark too, because they appear together with the bar.
-- The app gets one mark: a white sound wave on green. Today the app icon is black and orange while the title bar mark is red.
+- The app has one mark: a white sound wave on green, in the title bar, the tray and the app icon. `client/scripts/make-icons.py` draws every size.
 - The "Dictionary" tab is called **Vocabulary**, as in the README.
 
 ## 2. Principles
@@ -344,11 +344,12 @@ Each of these **must** hold before a change is finished:
 | Bar, web version | `client/src/overlay/overlay.css` |
 | Bar, native version | the palette in `client/src-tauri/src/overlay_native/draw.rs` |
 | Screens | `client/src/simple/` |
-| Shared parts | `client/src/components/ui/` |
+| Shared parts | `client/src/components/ui/`. Their look in this app is set in `simple.css` |
+| App and tray icons | `client/scripts/make-icons.py` |
 
 `client/src/features/settings/`, `pages/` and most of `themes/` come from SayIt and are not on screen in this app. Don't copy their style, and don't restyle them.
 
-CSS and Rust cannot share one file easily, so the bar's colors exist twice. A test should compare them (step 5 in section 12).
+The same colors exist four times: in the reference page, in `simple.css` as HSL for Tailwind, in `overlay.css`, and in Rust. `client/src/simple/designValues.test.ts` fails when they differ, or when a style sheet uses another typeface, size or weight.
 
 **Libraries**
 
@@ -382,21 +383,12 @@ CSS and Rust cannot share one file easily, so the bar's colors exist twice. A te
 
 Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for editing too, but changes nothing in the look. Each step can be released alone.
 
-**Step 1: colors, type, shape, mark**
-
-- Red marks the brand, the current tab, selection, main buttons, errors and recording at once.
-- The typeface is Segoe UI in three places: `simple.css`, `overlay.css`, and `canvas.rs` for the native bar, which also uses Cascadia Mono for the time. In the native bar Windows picks the Chinese font by itself, so it needs its own fallback list to match. Its line position is tuned for Segoe UI and has to be checked again.
-- The edges of fields have a contrast of 2.3:1 in light mode, and a switch that is off has 1.4:1. Both need 3:1.
-- `simple.css` uses 7 text sizes from 11 to 18 px plus a title of up to 42 px, and 6 weights. All weights become 400 or 700. Buttons have round ends while fields have 5 px corners.
-- The title bar mark is red; the app icon is black and orange.
+**Step 1: colors, type, shape, mark.** Done after alpha.7: green look, Palatino Linotype, tinted cards with indented labels, always dark bar in both versions, no scroll bar, one mark, no page titles, and the name Vocabulary.
 
 **Step 2: layout and words**
 
 - Nearly every row has a small gray note. Take each one out using the table in section 5. Some of them report problems today, such as "On, but not used: it needs Low-memory mode". Those become problem messages first, so that nothing goes silent.
-- `simple.css` draws a thin scroll bar when a tab is too long. Hide it with `scrollbar-width: none` in the same step that makes the tabs fit.
-- Group labels are 11 px gray capitals in a monospace font. They become 14 px bold in sentence case. Groups become tinted cards, so labels, rows and dividers all move in by 16 px together.
-- Page titles repeat the tab name in letters up to 42 px high.
-- Dictation is 743 px tall in a 522 px area, and Polish with the backup open is 980 px.
+- Three tabs are taller than the 520 px they have: Dictation 680, Polish 564 with the backup closed, General 583.
 - The shortcuts are shown twice on Dictation, and the source links twice on General.
 - Qwen's explanation takes four lines even while it is off.
 - "Local speech: Ready" does not change when Qwen is used.
@@ -404,7 +396,8 @@ Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for ed
 
 **Step 3: floating bar**
 
-- New dark look in both versions, one line instead of separate labels stacked above it, and new display times. Today messages in low-memory mode all stay for 3 seconds.
+- One line at 14 px instead of labels stacked above it, the working ring, and new display times. Today messages in low-memory mode all stay for 3 seconds.
+- The result card gets its title, reason and buttons as in the reference page.
 
 **Step 4: behavior**
 
@@ -415,8 +408,7 @@ Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for ed
 **Step 5: safety net**
 
 - Support Windows contrast themes.
-- Test that the bar's colors in CSS and Rust are the same.
-- Extend `check-ui` to `simple.css`: no colors, sizes or weights outside the lists above.
+- Extend `check-ui` to colors in the style sheets, so that no one adds a color outside the list.
 
 ## 13. Sources
 

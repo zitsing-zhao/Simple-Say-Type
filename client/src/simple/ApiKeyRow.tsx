@@ -37,7 +37,7 @@ export function ApiKeyRow({
           <button
             type="button"
             onClick={() => { void openExternal(keyUrl) }}
-            className="inline-flex items-center gap-1 rounded text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-h-6 items-center gap-1 rounded text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span>{t('simple.polish.getKey')}</span>
             <ExternalLink className="h-3 w-3" aria-hidden />
@@ -48,21 +48,21 @@ export function ApiKeyRow({
       {keySaved && !replacingKey ? (
         <div className="space-y-1.5">
           <div className="simple-saved-key">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-success-strong">
+            <span className="inline-flex items-center gap-1.5 text-sm text-success-strong">
               <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
               {t('simple.polish.keySavedLabel')}
             </span>
             <div className="flex items-center gap-1">
               <Button
                 variant="ghost"
-                size="xs"
+                size="sm"
                 onClick={onReplace}
               >
                 {t('simple.polish.keyReplace')}
               </Button>
               <Button
                 variant="ghost"
-                size="xs"
+                size="sm"
                 onClick={onRemove}
                 className="text-muted-foreground hover:text-destructive-strong"
               >
@@ -70,7 +70,7 @@ export function ApiKeyRow({
               </Button>
             </div>
           </div>
-          <p className="text-2xs leading-4 text-muted-foreground">
+          <p className="text-xs leading-4 text-muted-foreground">
             {savedNote ?? t('simple.polish.keySavedNote')}
           </p>
         </div>
@@ -107,7 +107,7 @@ export function ApiKeyRow({
       )}
 
       {secretError && (
-        <p className="flex items-start gap-1.5 text-xs leading-4 text-destructive-strong" role="alert">
+        <p className="flex items-start gap-1.5 text-sm text-destructive-strong" role="alert">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
           <span>{secretError}</span>
         </p>

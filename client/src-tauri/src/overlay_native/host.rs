@@ -115,7 +115,6 @@ struct Screen {
     work: RECT,
     dpi: f32,
     text: f32,
-    dark: bool,
     motion: bool,
 }
 
@@ -155,11 +154,6 @@ impl Screen {
         self.text = setting(w!(r"Software\Microsoft\Accessibility"), w!("TextScaleFactor"), 100)
             .clamp(100, 225) as f32
             / 100.;
-        self.dark = setting(
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("AppsUseLightTheme"),
-            1,
-        ) == 0;
         Ok(())
     }
 }
@@ -211,7 +205,7 @@ fn paint(
     }
     let Some(c) = canvas else { return Err(Error::from_win32()) };
     let phase = if screen.motion { scene.since.elapsed().as_secs_f32() } else { 0.4 };
-    draw::render(c, scene, screen.dark, phase)?;
+    draw::render(c, scene, phase)?;
     if !scene.card() {
         window.interactive(false)?;
     }

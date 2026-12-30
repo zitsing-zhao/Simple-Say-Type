@@ -1,7 +1,7 @@
 //! A top-down premultiplied BGRA DIB, shared by Direct2D and UpdateLayeredWindow.
 //! Everything here is created, used and destroyed on the overlay thread.
 use windows::{
-    core::{w, Error, Result, PCWSTR},
+    core::{w, Error, Interface, Result},
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
         Graphics::{
@@ -76,8 +76,7 @@ pub struct Canvas {
     brush: ID2D1SolidColorBrush,
     target: ID2D1DCRenderTarget,
     fonts: IDWriteFactory,
-    family: PCWSTR,
-    mono: PCWSTR,
+    fallback: Option<IDWriteFontFallback>,
     // Drop the render target before deselecting the bitmap.
     dib: Bitmap,
     pub size: SIZE,
@@ -94,7 +93,7 @@ pub fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
 }
 
 #[derive(Clone, Copy)]
-pub struct Font(pub f32, pub i32, pub bool); // size, weight, monospaced
+pub struct Font(pub f32, pub i32); // size, weight
 
 pub struct Text {
     layout: IDWriteTextLayout,
@@ -103,24 +102,31 @@ pub struct Text {
     pub height: f32,
 }
 
+/// Chinese that suits the typeface, where it is installed. Windows picks everything else.
+fn fallback(fonts: &IDWriteFactory) -> Result<IDWriteFontFallback> {
+    const HAN: [DWRITE_UNICODE_RANGE; 4] = [
+        DWRITE_UNICODE_RANGE { first: 0x2e80, last: 0x9fff },
+        DWRITE_UNICODE_RANGE { first: 0xf900, last: 0xfaff },
+        DWRITE_UNICODE_RANGE { first: 0xff00, last: 0xffef },
+        DWRITE_UNICODE_RANGE { first: 0x20000, last: 0x323af },
+    ];
+    let families = [w!("Noto Serif SC").as_ptr(), w!("Microsoft YaHei UI").as_ptr()];
+    unsafe {
+        let factory: IDWriteFactory2 = fonts.cast()?;
+        let builder = factory.CreateFontFallbackBuilder()?;
+        builder.AddMapping(&HAN, &families, None, None, None, 1.)?;
+        builder.AddMappings(&factory.GetSystemFontFallback()?)?;
+        builder.CreateFontFallback()
+    }
+}
+
 impl Canvas {
     pub fn new(size: SIZE, scale: f32) -> Result<Self> {
         let dib = Bitmap::new(size)?;
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let fonts: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let mut collection = None;
-            fonts.GetSystemFontCollection(&mut collection, false)?;
-            let available = |name| {
-                let mut found = windows::Win32::Foundation::BOOL(0);
-                if let Some(ref fonts) = collection {
-                    let _ = fonts.FindFamilyName(name, &mut 0, &mut found);
-                }
-                found.as_bool()
-            };
-            let family =
-                if available(w!("Segoe UI Variable")) { w!("Segoe UI Variable") } else { w!("Segoe UI") };
-            let mono = if available(w!("Cascadia Mono")) { w!("Cascadia Mono") } else { w!("Consolas") };
+            let fallback = fallback(&fonts).ok();
             let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -134,7 +140,7 @@ impl Canvas {
             target.BindDC(dib.dc, &RECT { left: 0, top: 0, right: size.cx, bottom: size.cy })?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = target.CreateSolidColorBrush(&color(0, 1.), None)?;
-            Ok(Self { target, brush, fonts, family, mono, dib, size, scale, card_top: Default::default() })
+            Ok(Self { target, brush, fonts, fallback, dib, size, scale, card_top: Default::default() })
         }
     }
 
@@ -205,9 +211,8 @@ impl Canvas {
     // DirectWrite trimming, including its fallback-aware ellipsis object.
     pub fn layout(&self, value: &str, font: Font, width: f32, line: f32, lines: Option<u32>) -> Result<Text> {
         unsafe {
-            let family = if font.2 { self.mono } else { self.family };
             let format = self.fonts.CreateTextFormat(
-                family,
+                w!("Palatino Linotype"),
                 None,
                 DWRITE_FONT_WEIGHT(font.1),
                 DWRITE_FONT_STYLE_NORMAL,
@@ -215,6 +220,9 @@ impl Canvas {
                 font.0,
                 w!("en-us"),
             )?;
+            if let Some(fallback) = &self.fallback {
+                format.cast::<IDWriteTextFormat1>()?.SetFontFallback(fallback)?;
+            }
             format.SetWordWrapping(if lines == Some(1) {
                 DWRITE_WORD_WRAPPING_NO_WRAP
             } else {

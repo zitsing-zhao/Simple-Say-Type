@@ -142,7 +142,7 @@ export function BackupSection({ provider, model, onKeySaved, onKeyRemoved }: {
       <CardGroup divided>
         <SettingRow id="backup-row" className="simple-row-compact" title={t('simple.backup.title')}
           note={<span role="status">{loaded ? statusText : ''}</span>}>
-          <Button variant="outline" size="xs" aria-expanded={open} aria-controls="backup-details"
+          <Button variant="outline" size="sm" aria-expanded={open} aria-controls="backup-details"
             aria-describedby="backup-row-note" onClick={() => setOpen(!open)}>
             {t(open ? 'simple.backup.hide' : enabled ? 'simple.backup.manage' : 'simple.backup.setUp')}
           </Button>
@@ -187,7 +187,7 @@ export function BackupSection({ provider, model, onKeySaved, onKeyRemoved }: {
                 onKeyDown={(e) => { if (e.key === 'Enter') void saveLimit() }}
               />
               {limitError && (
-                <p className="flex items-start gap-1.5 text-xs leading-4 text-destructive-strong" role="alert">
+                <p className="flex items-start gap-1.5 text-sm text-destructive-strong" role="alert">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
                   <span>{t('simple.backup.limitInvalid')}</span>
                 </p>

@@ -63,7 +63,7 @@ export function DictationTab({
             <p className="simple-speech-lead">{t('simple.modelTitle')}</p>
             <p className="simple-speech-offline">241 MB once for offline, multilingual recognition.</p>
             {failed && (
-              <p className="mt-2 flex items-start gap-1.5 text-xs text-destructive-strong" role="alert">
+              <p className="mt-2 flex items-start gap-1.5 text-sm text-destructive-strong" role="alert">
                 <AlertCircle size={14} className="mt-0.5 shrink-0" aria-hidden />
                 <span className="[overflow-wrap:anywhere]">{modelState.message}</span>
               </p>
@@ -74,7 +74,7 @@ export function DictationTab({
                 <span>{modelState.percent}%</span>
               </div>
             ) : (
-              <Button className="simple-primary mt-2.5" size="sm" onClick={onDownloadModel}>
+              <Button className="mt-2.5" size="sm" onClick={onDownloadModel}>
                 <ArrowDownToLine size={14} aria-hidden />
                 {t(failed ? 'simple.modelRetry' : 'simple.modelDownload')}
               </Button>

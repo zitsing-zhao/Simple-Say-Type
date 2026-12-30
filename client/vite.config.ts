@@ -50,6 +50,7 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    css: { include: /\.css\?raw$/ }, // Vitest empties style sheets otherwise
   },
   build: {
     // 生产构建移除 console.log 和 debugger（保留 console.warn/error）

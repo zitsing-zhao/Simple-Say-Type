@@ -4,81 +4,42 @@ use super::scene::{design, Button, Scene, BARS};
 use crate::recorder::overlay_api::{Listening, Tone, View};
 use windows::core::Result;
 
-const LABEL: Font = Font(12., 600, false);
-const BODY: Font = Font(14., 400, false);
-const SMALL: Font = Font(12., 400, false);
+const TITLE: Font = Font(14., 700);
+const BODY: Font = Font(14., 400);
+const SMALL: Font = Font(12., 400);
 
-struct Palette {
-    bg: u32,
-    text: u32,
-    muted: u32,
-    dim: u32,
-    border: u32,
-    surface: u32,
-    signal: u32,
-    error: u32,
-    warning: u32,
-    success: u32,
-    meter: u32,
-}
+// Dark in both Windows modes. Same values as client/src/overlay/overlay.css;
+// client/src/simple/designValues.test.ts compares them.
+const BG: u32 = 0x18211d;
+const SURFACE: u32 = 0x26322d;
+const BORDER: u32 = 0x51645b;
+const TEXT: u32 = 0xeef5f1;
+const TEXT_MUTED: u32 = 0xadbeb6;
+const RECORDING: u32 = 0xff6b78;
+const ERROR: u32 = 0xff9b9f;
+const WARNING: u32 = 0xf2c46d;
+const ACCENT: u32 = 0x8ad6ba;
 
-const LIGHT: Palette = Palette {
-    bg: 0xf7f6f2,
-    text: 0x171d29,
-    muted: 0x505a6b,
-    dim: 0x647082,
-    border: 0xb7bac2,
-    surface: 0xedeef1,
-    signal: 0xb82031,
-    error: 0xac1c2a,
-    warning: 0x855300,
-    success: 0x166442,
-    meter: 0x526179,
-};
-const DARK: Palette = Palette {
-    bg: 0x191e27,
-    text: 0xf2efe9,
-    muted: 0xb1b9c9,
-    dim: 0x98a6ba,
-    border: 0x545d6e,
-    surface: 0x232a36,
-    signal: 0xfa7580,
-    error: 0xff9aa6,
-    warning: 0xf5cd79,
-    success: 0x8ed3b3,
-    meter: 0xb1bfd4,
-};
-
-impl Palette {
-    fn tone(&self, tone: Tone) -> u32 {
-        match tone {
-            Tone::Info => self.text,
-            Tone::Warn => self.warning,
-            Tone::Error => self.error,
-        }
+fn ink(tone: Tone) -> u32 {
+    match tone {
+        Tone::Info => TEXT,
+        Tone::Warn => WARNING,
+        Tone::Error => ERROR,
     }
 }
 
 struct Painter<'a> {
     c: &'a Canvas,
-    p: &'a Palette,
     scene: &'a Scene,
     center: f32,
     bottom: f32,
     phase: f32,
 }
 
-pub fn render(c: &Canvas, scene: &Scene, dark: bool, phase: f32) -> Result<()> {
+pub fn render(c: &Canvas, scene: &Scene, phase: f32) -> Result<()> {
     let Some(view) = &scene.view else { return Ok(()) };
     let (width, height) = design(view);
-    let painter = Painter {
-        c,
-        p: if dark { &DARK } else { &LIGHT },
-        scene,
-        center: width / 2.,
-        bottom: height - 16.,
-        phase,
-    };
+    let painter = Painter { c, scene, center: width / 2., bottom: height - 16., phase };
     c.frame(|| painter.draw(view))
 }
 
@@ -104,26 +65,26 @@ impl Painter<'_> {
                 self.c.fill(
                     rect(x - d, y + 3. - d, w + 2. * d, h + 2. * d),
                     r + d,
-                    0x101722,
+                    0,
                     0.045 - d * 0.005,
                 );
             }
         }
-        self.c.fill(rect(x, y, w, h), r, self.p.border, 1.);
-        self.c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., self.p.bg, 1.);
+        self.c.fill(rect(x, y, w, h), r, BORDER, 1.);
+        self.c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., BG, 1.);
     }
 
     fn pill(&self, inner: f32) -> (f32, f32) {
         let x = self.center - inner / 2.;
-        self.panel(x - 11., self.bottom - 36., inner + 22., 36., 8.);
+        self.panel(x - 14., self.bottom - 36., inner + 28., 36., 18.);
         (x, self.bottom - 18.)
     }
 
     fn spark(&self, x: f32, y: f32) {
         for (cx, cy, r) in [(x + 5., y + 1., 5.), (x + 10., y - 4., 2.)] {
-            self.c.line((cx - r, cy), (cx + r, cy), self.p.muted, 1.5);
-            self.c.line((cx, cy - r), (cx, cy + r), self.p.muted, 1.5);
-            self.c.fill(rect(cx - r * 0.4, cy - r * 0.4, r * 0.8, r * 0.8), 2., self.p.muted, 1.);
+            self.c.line((cx - r, cy), (cx + r, cy), TEXT_MUTED, 1.5);
+            self.c.line((cx, cy - r), (cx, cy + r), TEXT_MUTED, 1.5);
+            self.c.fill(rect(cx - r * 0.4, cy - r * 0.4, r * 0.8, r * 0.8), 2., TEXT_MUTED, 1.);
         }
     }
 
@@ -137,26 +98,25 @@ impl Painter<'_> {
             let empty = value.is_empty();
             let text = self.c.layout(if empty { "Listening…" } else { value }, BODY, 410., 24., None)?;
             let x = self.center - 220.;
-            self.panel(x, y, 440., 88., 7.);
-            self.c.fill(rect(x + 1., y + 5., 3., 78.), 1.5, self.p.signal, 1.);
+            self.panel(x, y, 440., 88., 16.);
             if empty {
-                self.c.text(&text, self.center - text.width / 2., y + 32., self.p.muted);
+                self.c.text(&text, self.center - text.width / 2., y + 32., TEXT_MUTED);
             } else {
-                self.c.caption(&text, rect(x + 15., y + 8., 410., 72.), self.p.text, self.p.signal);
+                self.c.caption(&text, rect(x + 15., y + 8., 410., 72.), TEXT, TEXT_MUTED);
             }
         }
         for (hint, icon) in [(mic, false), (mode, true)] {
             if let Some(label) = hint.filter(|s| !s.trim().is_empty()) {
-                let text = self.label(label, Font(11., 500, false), 406.)?;
+                let text = self.label(label, SMALL, 406.)?;
                 let prefix = if icon { 18. } else { 0. };
                 let width = text.width + 20. + prefix;
                 let x = self.center - width / 2.;
                 y -= 34.;
-                self.panel(x, y, width, 26., 5.);
+                self.panel(x, y, width, 26., 13.);
                 if icon {
                     self.spark(x + 10., y + 13.);
                 }
-                self.c.text(&text, x + 10. + prefix, y + 4., self.p.text);
+                self.c.text(&text, x + 10. + prefix, y + 4., TEXT);
             }
         }
         Ok(())
@@ -166,13 +126,13 @@ impl Painter<'_> {
         match view {
             View::Waiting { mode, reserve_caption } => {
                 self.above(mode.as_deref(), None, reserve_caption.then_some(""))?;
-                let label = self.label("Preparing mic", LABEL, 200.)?;
+                let label = self.label("Preparing mic", SMALL, 200.)?;
                 let (x, y) = self.pill(label.width + 25.);
                 for i in 0..3 {
                     let a = 0.57 + 0.25 * (self.phase * 7.85 - i as f32 * 0.86).sin();
-                    self.c.fill(rect(x + i as f32 * 7., y - 1.5, 3., 3.), 1.5, self.p.dim, a);
+                    self.c.fill(rect(x + i as f32 * 7., y - 1.5, 3., 3.), 1.5, TEXT_MUTED, a);
                 }
-                self.c.text(&label, x + 25., y - 9., self.p.text);
+                self.c.text(&label, x + 25., y - 9., TEXT);
             }
             View::Listening(l) => {
                 self.above(l.mode.as_deref(), l.mic_hint.as_deref(), l.caption.as_deref())?;
@@ -180,16 +140,16 @@ impl Painter<'_> {
             }
             View::Thinking { label, ai, mode } => {
                 self.above(mode.as_deref(), None, None)?;
-                let text = self.label(label, Font(12., 500, false), 262.)?;
+                let text = self.label(label, SMALL, 262.)?;
                 let gap = if *ai { 62. } else { 44. };
                 let (x, y) = self.pill(text.width + gap);
-                self.c.fill(rect(x, y - 2., 36., 4.), 2., self.p.surface, 1.);
+                self.c.fill(rect(x, y - 2., 36., 4.), 2., SURFACE, 1.);
                 let offset = 11. * (1. - (self.phase * 3.8).cos());
-                self.c.fill(rect(x + offset, y - 2., 14., 4.), 2., self.p.meter, 1.);
+                self.c.fill(rect(x + offset, y - 2., 14., 4.), 2., TEXT_MUTED, 1.);
                 if *ai {
                     self.spark(x + 44., y);
                 }
-                self.c.text(&text, x + gap, y - 9., self.p.text);
+                self.c.text(&text, x + gap, y - 9., TEXT);
             }
             View::Toast { tone, text } => self.toast(*tone, text)?,
             View::Card { hint, text, allow_app } => self.card(hint, text, allow_app.is_some())?,
@@ -198,13 +158,13 @@ impl Painter<'_> {
     }
 
     fn toast(&self, tone: Tone, text: &str) -> Result<()> {
-        let label = self.label(text, Font(12., 500, false), 308.)?;
+        let label = self.label(text, SMALL, 302.)?;
         let icon = tone != Tone::Info;
         let (x, y) = self.pill(label.width + if icon { 20. } else { 0. });
-        let color = self.p.tone(tone);
+        let color = ink(tone);
         if icon {
             self.c.fill(rect(x, y - 7., 14., 14.), 7., color, 1.);
-            self.c.fill(rect(x + 1.5, y - 5.5, 11., 11.), 5.5, self.p.bg, 1.);
+            self.c.fill(rect(x + 1.5, y - 5.5, 11., 11.), 5.5, BG, 1.);
             self.c.line((x + 7., y - 3.5), (x + 7., y + 1.), color, 1.5);
             self.c.fill(rect(x + 6.2, y + 2.2, 1.6, 1.6), 0.8, color, 1.);
         }
@@ -226,20 +186,19 @@ impl Painter<'_> {
         let timer = if l.show_duration || countdown {
             let time =
                 l.remaining_sec.map_or_else(|| format!("{}s", l.elapsed_sec), |s| format!("{s}s left"));
-            let bold = l.remaining_sec.is_some_and(|s| s <= 10);
-            Some(self.label(&time, Font(12., if bold { 800 } else { 600 }, true), 108.)?)
+            Some(self.label(&time, SMALL, 108.)?)
         } else {
             None
         };
-        let time_width = timer.as_ref().map_or(0., |t| (t.width + 8.).max(37.) + 8.);
-        let (message, color, font) = match &l.warning {
-            Some((tone, message)) => (message.as_str(), self.p.tone(*tone), SMALL),
-            None => ("Listening", self.p.text, LABEL),
+        let time_width = timer.as_ref().map_or(0., |t| t.width.max(30.) + 8.);
+        let (message, color) = match &l.warning {
+            Some((tone, message)) => (message.as_str(), ink(*tone)),
+            None => ("Listening", TEXT),
         };
-        let label = self.label(message, font, 330. - 23. - meter - time_width)?;
-        let (mut x, y) = self.pill(23. + label.width + meter + time_width);
-        self.c.fill(rect(x, y - 3.5, 7., 7.), 2., self.p.signal, 1.);
-        x += 15.;
+        let label = self.label(message, SMALL, 322. - 24. - meter - time_width)?;
+        let (mut x, y) = self.pill(24. + label.width + meter + time_width);
+        self.c.fill(rect(x, y - 4., 8., 8.), 4., RECORDING, 1.);
+        x += 16.;
         if l.warning.is_none() {
             self.c.text(&label, x, y - 9., color);
             x += label.width + 8.;
@@ -250,18 +209,17 @@ impl Painter<'_> {
             self.c.fill(
                 rect(x + i as f32 * 4., y - h / 2., 2., h),
                 1.,
-                self.p.meter,
+                TEXT_MUTED,
                 0.34 + (h - 3.) / 12. * 0.62,
             );
         }
         x += meter + 8.;
         if let Some(t) = timer {
-            self.c.fill(rect(x, y - 7., 1., 14.), 0., self.p.border, 1.);
             self.c.text(
                 &t,
                 x + time_width - 8. - t.width,
                 y - 9.,
-                if countdown { self.p.warning } else { self.p.muted },
+                if countdown { WARNING } else { TEXT_MUTED },
             );
             x += time_width;
         }
@@ -282,10 +240,10 @@ impl Painter<'_> {
         let preview = body.height.clamp(24., lines as f32 * 24.) + 22.;
         let y = self.bottom - 28. - header - 12. - preview;
         self.c.card_top.set(y);
-        self.panel(0., y, 520., self.bottom - y, 9.);
-        let title = self.label("TRANSCRIPT", Font(11., 600, true), 170.)?;
-        self.c.text(&title, 16., y + 13., self.p.text);
-        self.c.text(&hint, 16., y + 32., self.p.muted);
+        self.panel(0., y, 520., self.bottom - y, 16.);
+        let title = self.label("Transcript", TITLE, 170.)?;
+        self.c.text(&title, 16., y + 13., TEXT);
+        self.c.text(&hint, 16., y + 32., TEXT_MUTED);
         for (button, left, width) in BUTTONS {
             if button == Button::Allow && !allow {
                 continue;
@@ -293,9 +251,9 @@ impl Painter<'_> {
             self.button(button, left, y + 14., width)?;
         }
         let top = self.bottom - 14. - preview;
-        self.c.fill(rect(16., top, 488., preview), 8., self.p.border, 1.);
-        self.c.fill(rect(17., top + 1., 486., preview - 2.), 7., self.p.surface, 1.);
-        self.c.text(&body, 29., top + 11., self.p.text);
+        self.c.fill(rect(16., top, 488., preview), 10., BORDER, 1.);
+        self.c.fill(rect(17., top + 1., 486., preview - 2.), 9., SURFACE, 1.);
+        self.c.text(&body, 29., top + 11., TEXT);
         Ok(())
     }
 
@@ -304,16 +262,16 @@ impl Painter<'_> {
         let hot = state.hover == Some(button);
         let pressed = hot && state.down == Some(button);
         let copied = button == Button::Copy && state.copied;
-        let ink = if copied { self.p.success } else { self.p.text };
+        let ink = if copied { ACCENT } else { TEXT };
         let bg = if pressed {
-            self.p.border
+            BORDER
         } else if hot {
-            self.p.bg
+            SURFACE
         } else {
-            self.p.surface
+            BG
         };
-        self.c.fill(rect(x, y, width, 32.), 5., if hot { ink } else { self.p.border }, 1.);
-        self.c.fill(rect(x + 1., y + 1., width - 2., 30.), 4., bg, 1.);
+        self.c.fill(rect(x, y, width, 32.), 16., if copied { ACCENT } else { TEXT_MUTED }, 1.);
+        self.c.fill(rect(x + 1., y + 1., width - 2., 30.), 15., bg, 1.);
         let cy = y + 16. + if pressed { 1. } else { 0. };
         if button == Button::Close {
             self.c.line((x + 11., cy - 5.), (x + 21., cy + 5.), ink, 1.6);
@@ -327,7 +285,7 @@ impl Painter<'_> {
         } else {
             "Copy"
         };
-        let text = self.label(label, LABEL, width - 10.)?;
+        let text = self.label(label, SMALL, width - 10.)?;
         let icon = if button == Button::Copy { 20. } else { 0. };
         let left = x + (width - text.width - icon) / 2.;
         if copied {
@@ -340,9 +298,6 @@ impl Painter<'_> {
             }
         }
         self.c.text(&text, left + icon, cy - 9., ink);
-        if hot {
-            self.c.line((left + icon, cy + 8.), (left + icon + text.width, cy + 8.), ink, 1.);
-        }
         Ok(())
     }
 }
