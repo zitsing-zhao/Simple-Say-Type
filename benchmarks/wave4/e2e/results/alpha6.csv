@@ -1,0 +1,42 @@
+case,mode,style,clip,iteration,stage,pid,ok,failure,opens,closes,sends,changes,decoy_changes,menus,mock_calls,chars,text_sha256,exact,loaded,processes,webviews,sample_ms,key_open_ms,key_packet_ms,key_caption_ms,stop_closed_ms,stop_final_ms,stop_sent_ms,stop_arrival_ms,reload_ms,private_bytes,ws_bytes,cpu_ms,cpu_one_core_pct
+edit-keys,native,smart,short-abrupt/en-0,1,dictation,22612,1,,1,1,1,2,0,0,1,18,7148443f45b3b8695ba5c0cd4c017f16ecb556074327ab986c538268b924f2d9,,,,,,42.204,56.983,1027.511,175.644,431.968,713.416,715.156,,,,,
+qwen-edit,native,light,short-abrupt/en-0,1,dictation,9064,1,,1,1,1,2,0,0,1,18,7148443f45b3b8695ba5c0cd4c017f16ecb556074327ab986c538268b924f2d9,,,,,,32.751,55.038,662.197,170.239,423.478,689.918,692.046,,,,,
+edit,native,smart,short-abrupt/en-0,1,dictation,13932,0,target lost focus,1,1,1,2,0,0,1,18,7148443f45b3b8695ba5c0cd4c017f16ecb556074327ab986c538268b924f2d9,,,,,,31.253,55.42,1035.488,152.939,487.889,758.715,760.642,,,,,
+qwen,native,light,short-abrupt/en-0,1,dictation,13396,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,39.304,57.347,667.593,188.705,442.254,449.651,455.159,,,,,
+qwen,native,light,short-abrupt/en-0,2,dictation,,0,physical input or guard lost,,,,,,,,,,,,,,,,,,,,,,,,,,
+qwen,native,light,short-abrupt/en-0,1,dictation,25864,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,36.154,48.517,665.009,170.332,422.839,431.103,436.007,,,,,
+qwen,native,light,short-abrupt/en-0,2,dictation,22816,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,28.274,39.944,650.336,181.267,433.688,442.664,444.054,,,,,
+qwen,native,light,short-abrupt/en-0,3,dictation,13148,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,31.896,43.907,654.241,174.674,426.949,435.338,436.635,,,,,
+qwen,native,raw,short-abrupt/en-0,1,dictation,6812,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,29.037,45.291,660.011,164.548,416.719,423.936,426.388,,,,,
+qwen,native,raw,short-abrupt/en-0,2,dictation,17116,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,30.116,41.024,659.378,170.279,423.245,430.648,432.218,,,,,
+qwen,native,raw,short-abrupt/en-0,3,dictation,24636,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,30.909,42.593,663.251,174.27,426.818,434.93,436.715,,,,,
+qwen,native,smart,short-abrupt/en-0,1,dictation,21940,1,,1,1,1,1,0,0,1,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,29.359,40.041,660.378,170.244,422.192,683.59,685.038,,,,,
+qwen,native,smart,short-abrupt/en-0,2,dictation,14852,0,mic_balance|missing_insert|stop_final_ms|stop_sent_ms|stop_arrival_ms|wrong_recognizer|audio_missing|polish_requests|target lost focus,1,0,0,0,0,0,0,0,e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,,,,,,28.954,39.728,660.442,,,,,,,,,
+edit,native,smart,short-abrupt/en-0,1,dictation,24636,1,,1,1,1,2,0,0,1,18,7148443f45b3b8695ba5c0cd4c017f16ecb556074327ab986c538268b924f2d9,,,,,,36.457,54.367,1028.495,167.044,438.28,708.764,711.143,,,,,
+selection-moved,native,smart,short-abrupt/en-0,1,dictation,20720,1,,1,1,0,0,0,0,1,17,cbb2d50bd9c870e0f098b9230d66d2f74d55544f2e57f1aabe3830443a040eb6,,,,,,31.676,49.899,1033.219,186.282,487.846,,,,,,,
+edit-keys,native,smart,short-abrupt/en-0,1,dictation,24524,1,,1,1,1,2,0,0,1,18,7148443f45b3b8695ba5c0cd4c017f16ecb556074327ab986c538268b924f2d9,,,,,,34.382,55.76,1031.979,167.95,433.421,701.717,703.216,,,,,
+qwen-edit,native,light,short-abrupt/en-0,1,dictation,24676,1,,1,1,1,2,0,0,1,18,7148443f45b3b8695ba5c0cd4c017f16ecb556074327ab986c538268b924f2d9,,,,,,32.626,52.242,660.797,184.911,437.301,720.285,722.15,,,,,
+latency,native,raw,short-abrupt/en-0,1,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,35.108,49.809,1025.388,169.154,413.929,422.679,427.36,,,,,
+latency,native,raw,short-abrupt/en-0,2,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,14.632,34.148,1029.481,179.835,443.702,449.156,451.391,,,,,
+latency,native,raw,short-abrupt/en-0,3,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,16.541,32.187,1016.565,156.699,516.952,524.683,526.386,,,,,
+latency,native,raw,short-abrupt/en-0,4,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,16.5,30.002,1013.551,164.508,442.572,449.349,450.885,,,,,
+latency,native,raw,short-abrupt/en-0,5,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,17.311,34.175,1030.87,170.362,451.914,457.8,459.638,,,,,
+latency,native,raw,short-abrupt/en-0,6,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,16.456,31.689,1023.287,168.175,439.016,444.906,446.513,,,,,
+latency,native,raw,short-abrupt/en-0,7,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,17.875,29.856,1016.549,154.622,405.874,411.935,413.562,,,,,
+latency,native,raw,short-abrupt/en-0,8,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,17.301,38.91,1006.187,170.572,450.623,457.453,458.931,,,,,
+latency,native,raw,short-abrupt/en-0,9,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,20.466,34.324,1033.4,185.79,452.271,458.413,459.844,,,,,
+latency,native,raw,short-abrupt/en-0,10,dictation,10352,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,18.092,38.509,1015.707,159.075,427.179,433.969,435.354,,,,,
+resources,native,raw,short-abrupt/en-0,1,idle-loaded,25076,1,,,,,,,,,,,,1,1,0,5026,,,,,,,,,261545984,277172224,31.25,0.622
+resources,native,raw,short-abrupt/en-0,1,dictation,25076,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,34.534,49.653,1037.176,169.477,424.82,433.121,434.661,,,,,
+resources,native,raw,short-abrupt/en-0,1,recording,25076,1,,,,,,,,,,,,1,1,0,2015,,,,,,,,,469311488,315637760,1812.5,89.962
+resources,native,raw,short-abrupt/en-0,1,post-30s,25076,1,,,,,,,,,,,,1,1,0,5016,,,,,,,,,268816384,300138496,15.625,0.312
+resources,native,raw,short-abrupt/en-0,1,idle-unloaded,25076,1,,,,,,,,,,,,0,1,0,5016,,,,,,,,,11153408,43302912,0.0,0.0
+resources,native,raw,short-abrupt/en-0,1,reload,25076,1,,1,1,1,1,0,0,0,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,13.248,31.344,957.693,160.019,626.182,633.065,634.493,444.05,,,,
+qwen-refused,native,light,short-abrupt/en-0,1,dictation,6708,1,,1,1,1,1,0,0,1,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,34.417,50.016,,175.215,430.246,694.5,699.214,491.733,,,,
+qwen-drop,native,light,short-abrupt/en-0,1,dictation,9808,1,,1,1,1,1,0,0,1,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,29.486,40.112,661.011,164.638,428.115,691.106,692.485,1624.389,,,,
+qwen-silent,native,light,short-abrupt/en-0,1,dictation,19584,1,,1,1,1,1,0,0,1,87,51bace5258329daee5b9071344ce0e5669d4d5071602bcf4e9fd0a2fc6086c89,,,,,,28.197,52.209,658.019,170.133,3932.494,4195.614,4196.826,7974.99,,,,
+qwen-cancel,native,light,short-abrupt/en-0,1,dictation,23648,1,,1,1,0,0,0,0,0,0,e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,,,,,,31.649,49.907,,14.326,,,,,,,,
+qwen-resources,native,light,short-abrupt/en-0,1,idle,21656,1,,,,,,,,,,,,0,1,0,5022,,,,,,,,,4141056,19210240,15.625,0.311
+qwen-resources,native,light,short-abrupt/en-0,1,dictation,21656,1,,1,1,1,1,0,0,0,25,ca267acfd0892af49aad4f1cda5790764b4e71830cb8c557bdea0c50419fa365,,,,,,30.56,50.436,661.038,164.794,418.161,427.724,429.051,,,,,
+qwen-resources,native,light,short-abrupt/en-0,1,recording,21656,1,,,,,,,,,,,,0,1,0,2014,,,,,,,,,17039360,46706688,0.0,0.0
+qwen-resources,native,light,short-abrupt/en-0,1,post-30s,21656,1,,,,,,,,,,,,0,1,0,5016,,,,,,,,,10821632,41607168,0.0,0.0

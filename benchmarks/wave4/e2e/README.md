@@ -46,6 +46,8 @@ The standalone idle check is minimized. It supplies a nonexistent WAV path so ev
 
 Results from 2026-12-30 (`results/cloud1.csv`, `results/cloud1-local.csv`, fake service with 0.25 s of delay, so the times show the app's own share only): all 14 cloud and 23 local runs passed. Private memory with cloud speech on was 3.7 MiB idle, 16 MiB recording and 9.7 MiB 25-30 s after a dictation; with the local model 249, 448 and 257 MiB. Stop to text took 0.66-0.72 s after a refused or lost connection and 4.2 s when the service never answered, both with a 0.25 s AI request.
 
+`results/alpha6.csv` (0.4.0-alpha.6, native only) joins several runs, because physical input or another program's window stopped three of them. Its failed rows are those stops; every case also has a passing run.
+
 ## Reading the results
 
 Mode order alternates AB/BA per pair. Consecutive trials with the same mode and style can share a warmed process within latency or parity. The app reads `runtime.nativeEnabled` at startup. Both microphone settings are empty. The page uses direct Windows capture with browser fallback blocked. The WAV backend feeds the normal sink at 48 kHz mono float in 10 ms packets, continuing with silence. Smart and Light use a 250 ms local echo of the ASR input, so a canned answer cannot mask transcription differences. Voice Edit returns EDITED for the selected word. This measures neither hardware latency nor real AI quality.
