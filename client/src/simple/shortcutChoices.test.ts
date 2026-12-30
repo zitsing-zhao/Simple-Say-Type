@@ -10,8 +10,11 @@ describe('shortcut choices', () => {
     }
   })
 
-  it('does not offer Right Alt next to Right Alt + Space', () => {
-    const values = (other: string) => choicesExcept(other, '').map((choice) => choice.value)
+  it('offers Right Alt next to Right Alt + Space only in low-memory mode', () => {
+    const values = (other: string, native = false) => choicesExcept(other, '', native).map((choice) => choice.value)
+    expect(values('AltRight', true)).toContain('AltRight+Space')
+    expect(values('AltRight+Space', true)).toContain('AltRight')
+    expect(values('AltRight', true)).not.toContain('AltRight')
     expect(values('AltRight+Space')).not.toContain('AltRight')
     expect(values('AltRight')).not.toContain('AltRight+Space')
     expect(values('ControlRight')).toContain('AltRight+Space')

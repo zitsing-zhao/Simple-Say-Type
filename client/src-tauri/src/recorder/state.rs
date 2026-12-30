@@ -330,6 +330,8 @@ impl State {
                     if p.stop {
                         self.pending = None;
                     } else if ms <= 1000 {
+                        // Right Alt + Space: the press that follows starts the other action.
+                        self.last_toggle = None;
                         return self.finish("");
                     }
                 }
@@ -617,6 +619,58 @@ mod tests {
             800,
         );
         assert!(s.pending_stop);
+    }
+
+    #[test]
+    fn right_alt_dictates_and_with_space_edits() {
+        let alt = |ms| match ms {
+            None => Key::Down { edit: false, vk: 0xa5, chord: true },
+            Some(held_ms) => Key::Up { edit: false, vk: 0xa5, held_ms },
+        };
+        let space = |ms| match ms {
+            None => Key::Down { edit: true, vk: 0x20, chord: false },
+            Some(held_ms) => Key::Up { edit: true, vk: 0x20, held_ms },
+        };
+        // Held: the dictation gives way to an edit, which ends with the release.
+        for alt_first in [false, true] {
+            let mut s = State::default();
+            let key = |s: &mut State, k, now| step(s, Event::Key(k), now);
+            assert!(key(&mut s, alt(None), 0).contains(&Action::Begin(false)));
+            assert!(key(&mut s, Key::Interrupted(60), 60).contains(&Action::End));
+            assert!(key(&mut s, space(None), 60).contains(&Action::Begin(true)));
+            if alt_first {
+                key(&mut s, alt(Some(1500)), 1500);
+                assert!(!s.pending_stop, "the edit does not belong to Alt");
+            }
+            key(&mut s, space(Some(1440)), 1500);
+            assert!(s.pending_stop && s.edit);
+        }
+        // Tapped: the second tap stops the edit once and starts nothing.
+        let mut s = State::default();
+        for (k, now) in [
+            (alt(None), 0),
+            (Key::Interrupted(60), 60),
+            (space(None), 60),
+            (space(Some(80)), 140),
+            (alt(Some(150)), 150),
+        ] {
+            step(&mut s, Event::Key(k), now);
+        }
+        assert!(s.edit && !s.pending_stop);
+        report(&mut s, options(true));
+        report(&mut s, Report::Opened("mic".into()));
+        step(&mut s, Event::Key(alt(None)), 3000);
+        step(&mut s, Event::Key(Key::Interrupted(60)), 3060);
+        let stop = step(&mut s, Event::Key(space(None)), 3060);
+        assert!(stop.iter().any(|a| matches!(a, Action::Stop(..))));
+        for k in [space(Some(80)), alt(Some(150))] {
+            assert!(step(&mut s, Event::Key(k), 3150).is_empty());
+        }
+        // Right Alt alone still dictates.
+        let mut s = State::default();
+        step(&mut s, Event::Key(alt(None)), 0);
+        step(&mut s, Event::Key(alt(Some(900))), 900);
+        assert!(s.pending_stop && !s.edit);
     }
 
     #[test]

@@ -788,12 +788,35 @@ impl AltSpaceChord {
     }
 }
 
+/// The right Alt can be the key of the other action too. Then it acts at once, and Space within this
+/// time turns it into the combo. Later than that the user is holding it to talk.
+const ALT_SPACE_SWITCH_MS: i64 = 1000;
+
+/// When the right Alt was pressed as the other action's own key. The hook swallows it then, so
+/// Windows does not know it is down.
+#[cfg(windows)]
+fn right_alt_action_since(state: &HookSharedState) -> Option<i64> {
+    if state.hf_vk_codes.contains(&VK_RALT) && state.hf_key_down.load(Ordering::SeqCst) {
+        return Some(state.hf_press_started_ms.load(Ordering::SeqCst));
+    }
+    voice_key_for(state, VK_RALT)
+        .filter(|key| key.key_down.load(Ordering::SeqCst))
+        .map(|key| key.press_started_ms.load(Ordering::SeqCst))
+}
+
+/// This key may turn out to be the start of Right Alt + Space, so a second press stops the recording
+/// on release, as with Ctrl.
+#[cfg(windows)]
+fn may_become_chord(state: &HookSharedState, vk: u32) -> bool {
+    is_ctrl_hotkey(vk) || (vk == VK_RALT && state.alt_space.is_some())
+}
+
 /// AltGr keyboards report the right Alt together with a left Ctrl, so that one is allowed.
 #[cfg(windows)]
-unsafe fn right_alt_alone() -> bool {
+unsafe fn right_alt_alone(swallowed: bool) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     let held = |vk: u32| GetAsyncKeyState(vk as i32) < 0;
-    held(VK_RALT) && ![0xA0, 0xA1, 0xA3, 0xA4, 0x5B, 0x5C].into_iter().any(held)
+    (swallowed || held(VK_RALT)) && ![0xA0, 0xA1, 0xA3, 0xA4, 0x5B, 0x5C].into_iter().any(held)
 }
 
 #[cfg(test)]
@@ -1967,8 +1990,8 @@ fn dispatch_recording(state: &Arc<HookSharedState>, action: &HookAction, watchdo
             spawn_ptt_release_watchdog(state.clone(), watchdog.clone(), vk, gen);
             return true;
         }
-        HookAction::HfToggle { vk } => Key::Down { edit: false, vk, chord: is_ctrl_hotkey(vk) },
-        HookAction::VoiceAction { event: "toggle-edit", vk } => Key::Down { edit: true, vk, chord: is_ctrl_hotkey(vk) },
+        HookAction::HfToggle { vk } => Key::Down { edit: false, vk, chord: may_become_chord(state, vk) },
+        HookAction::VoiceAction { event: "toggle-edit", vk } => Key::Down { edit: true, vk, chord: may_become_chord(state, vk) },
         HookAction::HfRelease { vk, held_ms } => Key::Up { edit: false, vk, held_ms },
         HookAction::VoiceRelease { event: "toggle-edit", vk, held_ms } => Key::Up { edit: true, vk, held_ms },
         HookAction::ChordDown { event, vk } => {
@@ -3093,10 +3116,14 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 }
 
                 if let Some((owner, keys)) = &state.alt_space {
+                    let now = now_ms();
+                    let switching = right_alt_action_since(state)
+                        .map(|since| (now - since).max(0))
+                        .filter(|held| *held <= ALT_SPACE_SWITCH_MS);
                     let (swallow, event) = keys
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .on_key(vk, is_kdown, now_ms(), || right_alt_alone());
+                        .on_key(vk, is_kdown, now, || right_alt_alone(switching.is_some()));
                     // Reported as a press of Space, whichever key is let go first.
                     let (event, vk) = (event.as_ref(), VK_SPACE);
                     let dictate = *owner == HANDS_FREE_EVENT;
@@ -3104,7 +3131,11 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         // Windows saw only an Alt press; without another key in between, its release
                         // would activate the menu bar and take the focus. Same cure as the Start menu.
                         Some(ChordEvent::Down) => [
-                            Some(HookAction::MaskStartMenu),
+                            Some(match switching {
+                                // Drops what the right Alt has just started.
+                                Some(held_ms) => HookAction::ChordInterrupted { vk, held_ms },
+                                None => HookAction::MaskStartMenu,
+                            }),
                             Some(if dictate { HookAction::HfToggle { vk } } else { HookAction::VoiceAction { event: owner, vk } }),
                         ],
                         Some(ChordEvent::Up { held_ms }) => [

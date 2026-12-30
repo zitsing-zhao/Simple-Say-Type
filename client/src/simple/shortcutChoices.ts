@@ -20,12 +20,12 @@ export const SHORTCUT_CHOICES: ReadonlyArray<SelectOption> = [
   { value: 'XButton2', label: 'Mouse forward' },
 ]
 
-/** Right Alt on its own acts at once, so it can never be the start of Right Alt + Space. */
+/** Right Alt acts at once. Only the native recorder can still turn it into Right Alt + Space. */
 const clash = (a: string, b: string) => a === b || [a, b].sort().join() === 'AltRight,AltRight+Space'
 
 /** Options for one action: a key that gets in the way of the other action is not offered. */
-export function choicesExcept(otherKey: string, current: string): SelectOption[] {
-  const list = SHORTCUT_CHOICES.filter((choice) => !clash(choice.value, otherKey))
+export function choicesExcept(otherKey: string, current: string, native = false): SelectOption[] {
+  const list = SHORTCUT_CHOICES.filter(({ value }) => (native ? value !== otherKey : !clash(value, otherKey)))
   return list.some((choice) => choice.value === current) || !current
     ? [...list]
     : [{ value: current, label: current }, ...list]

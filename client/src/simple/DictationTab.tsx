@@ -86,13 +86,13 @@ export function DictationTab({
         <SectionLabel><span id="section-input-heading">Shortcuts &amp; audio</span></SectionLabel>
         <CardGroup divided>
           <SettingRow id="dictate-key" title={t('simple.dictateKey')} note={t('simple.dictateKeyNote')}>
-            <SettingSelect value={dictateKey} options={choicesExcept(editKey, dictateKey)}
+            <SettingSelect value={dictateKey} options={choicesExcept(editKey, dictateKey, native)}
               onChange={(value) => onChangeKey('shortcutHandsFree', value)}
               labelledBy="dictate-key" describedBy="dictate-key-note" />
           </SettingRow>
           <SettingRow id="edit-key" title={t('simple.editKey')} note={t('simple.editKeyNote')}>
             <SettingSelect value={editKey}
-              options={[...choicesExcept(dictateKey, editKey), { value: '', label: t('simple.off') }]}
+              options={[...choicesExcept(dictateKey, editKey, native), { value: '', label: t('simple.off') }]}
               onChange={(value) => onChangeKey('shortcutEdit', value)}
               labelledBy="edit-key" describedBy="edit-key-note" />
           </SettingRow>

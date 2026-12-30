@@ -61,15 +61,17 @@ pub enum StorageRecovery {
 }
 
 impl Storage {
-    /// 0.4.0-alpha.6 moved Voice Edit from Ctrl + Win to Right Alt + Space. A saved Ctrl + Win is
+    /// 0.4.0-alpha.7 moved Voice Edit from Ctrl + Win to Right Alt + Space. A saved Ctrl + Win is
     /// the old default, so it follows once. Chosen again later, it stays.
     pub fn move_edit_shortcut(&self) {
-        const DONE: &str = "shortcutEdit.movedToAltSpace";
+        const DONE: &str = "shortcutEdit.altSpaceDefault";
         if self.get(DONE, None) == true {
             return;
         }
         let old = self.get("shortcutEdit", None) == "ControlLeft+MetaLeft"
-            && self.get("shortcutHandsFree", None) != "AltRight";
+            // Only the low-memory recorder can share the right Alt between the two.
+            && (self.get("shortcutHandsFree", None) != "AltRight"
+                || self.get("runtime.nativeEnabled", None) == true);
         if !old || self.set("shortcutEdit", &"AltRight+Space".into()).is_ok() {
             let _ = self.set(DONE, &true.into());
         }
@@ -1045,6 +1047,15 @@ mod recovery_tests {
         s.set("shortcutEdit", &"ControlLeft+MetaLeft".into()).unwrap();
         s.move_edit_shortcut();
         assert_eq!(shortcut(&s), "ControlLeft+MetaLeft");
+
+        for native in [false, true] {
+            let s = Storage::new(":memory:".into()).unwrap();
+            s.set("shortcutEdit", &"ControlLeft+MetaLeft".into()).unwrap();
+            s.set("shortcutHandsFree", &"AltRight".into()).unwrap();
+            s.set("runtime.nativeEnabled", &native.into()).unwrap();
+            s.move_edit_shortcut();
+            assert_eq!(shortcut(&s) == "AltRight+Space", native);
+        }
 
         let s = Storage::new(":memory:".into()).unwrap();
         s.set("shortcutEdit", &"F8".into()).unwrap();
