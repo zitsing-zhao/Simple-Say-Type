@@ -202,7 +202,7 @@ fn record(
         return Ok(());
     }
     let ticket = gguf_asr::supersede_preloads();
-    let access = cloud::Access::read(&db, edit);
+    let access = cloud::Access::read(&db);
     if access.is_none() {
         preload(ticket, Engine::read(&db), out.clone());
     }
@@ -229,9 +229,11 @@ fn record(
     };
     // After the checks on the target, so nothing connects for a password field. The connection
     // takes about a second; what is said meanwhile waits in memory.
+    // Raw means exactly what was said. So does an instruction: "replace um with well".
+    let clean = !edit && s.style != PolishStyle::Raw;
     let cloud = access.map(|access| {
         let (engine, out) = (Engine::read(&db), out.clone());
-        Cloud::open(access, &s, caption.clone(), move || preload(ticket, engine, out))
+        Cloud::open(access, &s, clean, caption.clone(), move || preload(ticket, engine, out))
     });
     if !matches!(commands.recv(), Ok(Command::Open)) {
         return Ok(());
@@ -327,7 +329,7 @@ fn record(
     let (text, cleaned) = match source {
         Source::Local(stream) => (stream.finish()?, false),
         Source::Cloud(cloud) => match cloud.finish() {
-            Ok(text) => (text, true),
+            Ok(text) => (text, clean),
             Err(_) if !live() => return Ok(()),
             Err(_) if !downloaded(&s.engine.id) => {
                 return Err("Cloud speech failed. Please try again.")

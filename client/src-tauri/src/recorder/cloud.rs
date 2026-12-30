@@ -7,7 +7,7 @@ use crate::{
     providers::diag,
     secrets,
     storage::Storage,
-    textproc::{self, PolishStyle},
+    textproc,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Map, Value};
@@ -40,7 +40,7 @@ const OPEN: Duration = Duration::from_secs(6);
 const AFTER_STOP: Duration = Duration::from_secs(3);
 const MAX_WORDS: usize = 500;
 
-/// Why the last dictation fell back, for Settings. Never text or a server message.
+/// Why the last recording fell back, for Settings. Never text or a server message.
 static PROBLEM: Mutex<Option<&'static str>> = Mutex::new(None);
 
 #[tauri::command]
@@ -51,11 +51,11 @@ fn note(problem: Option<&'static str>) {
     *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = problem;
 }
 
-/// Whether dictation normally does without the local model, so start-up need not load it.
+/// Whether recording normally does without the local model, so start-up need not load it.
 pub fn in_use(db: &Storage) -> bool {
     flag(db, "runtime.nativeEnabled", false)
         && super::eligibility(db).is_ok()
-        && Access::read(db, false).is_some()
+        && Access::read(db).is_some()
 }
 
 pub(super) struct Access {
@@ -63,9 +63,8 @@ pub(super) struct Access {
     key: String,
 }
 impl Access {
-    /// Dictation only. Voice Edit stays on this PC.
-    pub fn read(db: &Storage, edit: bool) -> Option<Self> {
-        if edit || !flag(db, "cloudSpeech.enabled", false) {
+    pub fn read(db: &Storage) -> Option<Self> {
+        if !flag(db, "cloudSpeech.enabled", false) {
             return None;
         }
         #[cfg(sst_e2e)]
@@ -83,13 +82,13 @@ impl Access {
     }
 }
 
-fn run_task(id: &str, s: &Settings) -> Value {
+fn run_task(id: &str, s: &Settings, clean: bool) -> Value {
     let mut p = json!({
         "format": "pcm",
         "sample_rate": 16000,
         "intermediate_result_enabled": s.captions,
-        // Removes fillers and repeats in the same request. Raw means exactly what was said.
-        "disfluency_removal_enabled": s.style != PolishStyle::Raw,
+        // Removes fillers and repeats in the same request.
+        "disfluency_removal_enabled": clean,
         // Do not set vad_model to near_meeting_16k: it lost whole sentences.
     });
     if ["zh", "en", "ja", "ko"].contains(&s.engine.language.as_str()) {
@@ -275,10 +274,11 @@ impl Cloud {
     pub fn open(
         access: Access,
         s: &Settings,
+        clean: bool,
         caption: impl Fn(String) + Send + 'static,
         failed: impl FnOnce() + Send + 'static,
     ) -> Self {
-        let task = run_task(&uuid::Uuid::new_v4().to_string(), s);
+        let task = run_task(&uuid::Uuid::new_v4().to_string(), s, clean);
         let (tx, rx) = unbounded_channel();
         Self {
             audio: Arc::new(Audio {
@@ -441,21 +441,21 @@ mod tests {
         (access, seen)
     }
 
-    fn settings(style: &str) -> Settings {
+    fn settings() -> Settings {
         let db = Storage::new(":memory:".into()).unwrap();
-        db.set("polishStyle", &style.into()).unwrap();
         db.set("localAsr.language", &"en".into()).unwrap();
         Settings::read(&db, false).unwrap()
     }
     const PCM: [i16; 4000] = [7; 4000];
 
     /// Result, captions, and whether the local model was asked to load.
-    fn run(access: Access, style: &str) -> (Result<String, &'static str>, Vec<String>, bool) {
+    fn run(access: Access, clean: bool) -> (Result<String, &'static str>, Vec<String>, bool) {
         let (caption, captions) = mpsc::channel();
         let (failed, failure) = mpsc::channel();
         let mut cloud = Cloud::open(
             access,
-            &settings(style),
+            &settings(),
+            clean,
             move |line| {
                 let _ = caption.send(line);
             },
@@ -479,7 +479,7 @@ mod tests {
     #[test]
     fn sends_everything_and_joins_the_sentences() {
         let (access, seen) = serve(Mode::Normal);
-        let (text, captions, failed) = run(access, "light");
+        let (text, captions, failed) = run(access, true);
         assert_eq!(text.unwrap(), "Hello. Bye. ");
         assert_eq!(captions, ["Hel", "Hello. ", "Hello. Bye. "]);
         assert!(!failed);
@@ -492,9 +492,9 @@ mod tests {
     }
 
     #[test]
-    fn raw_turns_the_clean_up_off() {
+    fn the_clean_up_can_be_off() {
         let (access, seen) = serve(Mode::Normal);
-        assert!(run(access, "raw").0.is_ok());
+        assert!(run(access, false).0.is_ok());
         let (task, _) = seen.recv().unwrap();
         assert_eq!(task["payload"]["parameters"]["disfluency_removal_enabled"], false);
     }
@@ -508,7 +508,7 @@ mod tests {
             (Mode::EndsEarly, "service"),
         ] {
             let (access, _seen) = serve(mode);
-            let (text, _, failed) = run(access, "light");
+            let (text, _, failed) = run(access, true);
             assert_eq!(text, Err(why));
             assert!(failed);
         }
@@ -519,7 +519,7 @@ mod tests {
             url: Box::leak(url.into_boxed_str()),
             key: "test-key".into(),
         };
-        let mut cloud = Cloud::open(access, &settings("light"), |_| {}, || {});
+        let mut cloud = Cloud::open(access, &settings(), true, |_| {}, || {});
         cloud.feed()(&PCM).unwrap();
         assert!(cloud.wait().is_err());
     }
@@ -528,14 +528,14 @@ mod tests {
     fn a_silent_service_is_given_up_after_the_stop() {
         let (access, _seen) = serve(Mode::Silent);
         let started = Instant::now();
-        assert_eq!(run(access, "light").0, Err("slow"));
+        assert_eq!(run(access, true).0, Err("slow"));
         assert!(started.elapsed() < AFTER_STOP + Duration::from_secs(1));
     }
 
     #[test]
     fn the_text_ends_without_the_space_the_service_adds() {
         let (access, _seen) = serve(Mode::Normal);
-        let cloud = Cloud::open(access, &settings("light"), |_| {}, || {});
+        let cloud = Cloud::open(access, &settings(), true, |_| {}, || {});
         cloud.feed()(&PCM).unwrap();
         assert_eq!(cloud.finish().unwrap(), "Hello. Bye.");
     }
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn no_text_hands_the_audio_to_the_local_model() {
         let (access, _seen) = serve(Mode::Empty);
-        let cloud = Cloud::open(access, &settings("light"), |_| {}, || {});
+        let cloud = Cloud::open(access, &settings(), true, |_| {}, || {});
         cloud.feed()(&PCM).unwrap();
         assert_eq!(cloud.finish().unwrap_err(), PCM);
     }
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn cancelling_closes_the_connection_without_finishing() {
         let (access, seen) = serve(Mode::Normal);
-        let cloud = Cloud::open(access, &settings("light"), |_| {}, || {});
+        let cloud = Cloud::open(access, &settings(), true, |_| {}, || {});
         let feed = cloud.feed();
         feed(&PCM).unwrap();
         std::thread::sleep(Duration::from_millis(150));
@@ -563,11 +563,9 @@ mod tests {
     }
 
     #[test]
-    fn off_by_default_and_never_for_voice_edit() {
+    fn off_by_default() {
         let db = Storage::new(":memory:".into()).unwrap();
-        assert!(Access::read(&db, false).is_none());
-        db.set("cloudSpeech.enabled", &true.into()).unwrap();
-        assert!(Access::read(&db, true).is_none());
+        assert!(Access::read(&db).is_none());
         assert!(URL.starts_with("wss://"));
     }
 
@@ -590,7 +588,8 @@ mod tests {
         let started = Instant::now();
         let mut cloud = Cloud::open(
             access,
-            &settings("light"),
+            &settings(),
+            true,
             move |line| println!("{:>6} ms {line}", started.elapsed().as_millis()),
             || {},
         );

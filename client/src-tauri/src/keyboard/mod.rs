@@ -625,6 +625,11 @@ fn is_mouse_vk(vk: u32) -> bool {
 ///     排查起来毫无线索。误判的代价只是某个程序模拟 F13 时多弹一次悬浮窗。
 #[cfg_attr(not(windows), allow(dead_code))]
 fn is_injection_exempt_vk(vk: u32) -> bool {
+    // The live test has no hands for the real keys.
+    #[cfg(sst_e2e)]
+    if crate::e2e::enabled() && matches!(vk, VK_SPACE | VK_RALT) {
+        return true;
+    }
     matches!(vk, 0xA6 | 0xA7) || (0x7C..=0x87).contains(&vk)
 }
 
@@ -734,9 +739,99 @@ struct PTTEvent {
 /// 前端 lib/shortcutKeys.ts 的 CTRL_WIN_SHORTCUT 与此一致。左右两侧的键都算。
 const CTRL_WIN_SETTING: &str = "ControlLeft+MetaLeft";
 
-/// 这个快捷键是不是「Ctrl + Win」。它由钩子处理，不能再拿去注册系统快捷键。
-pub fn is_ctrl_win_setting(setting: &str) -> bool {
-    cfg!(windows) && setting == CTRL_WIN_SETTING
+/// 这个快捷键是不是由钩子处理的组合。它不能再拿去注册系统快捷键。
+pub fn is_hook_chord(setting: &str) -> bool {
+    cfg!(windows) && matches!(setting, CTRL_WIN_SETTING | ALT_SPACE_SETTING)
+}
+
+/// Right Alt + Space. As a system hotkey it would match the left Alt too, and Windows reports no
+/// release, so holding it to talk could not work.
+const ALT_SPACE_SETTING: &str = "AltRight+Space";
+const VK_SPACE: u32 = 0x20;
+const VK_RALT: u32 = 0xA5;
+
+/// Space is swallowed from its press to its release, or the window menu opens. Alt passes through:
+/// at its press nobody knows what follows.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Default)]
+struct AltSpaceChord {
+    active_since: Option<i64>,
+    /// Last swallowed press or repeat of Space, until its release.
+    space_down: Option<i64>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl AltSpaceChord {
+    /// `alone`: the right Alt is held, and no modifier that would make it another shortcut.
+    /// Returns whether to swallow the key, and what happened.
+    fn on_key(&mut self, vk: u32, is_down: bool, now: i64, alone: impl FnOnce() -> bool) -> (bool, Option<ChordEvent>) {
+        let release = |since: Option<i64>| since.map(|t| ChordEvent::Up { held_ms: (now - t).max(0) });
+        match (vk, is_down) {
+            // A longer gap than any repeat has means the release was missed (lock screen, UAC).
+            (VK_SPACE, true) if self.space_down.is_some_and(|t| now - t <= HF_REPEAT_MAX_GAP_MS) => {
+                self.space_down = Some(now);
+                (true, None)
+            }
+            (VK_SPACE, true) => {
+                *self = Self::default();
+                if !alone() {
+                    return (false, None);
+                }
+                self.space_down = Some(now);
+                self.active_since = Some(now);
+                (true, Some(ChordEvent::Down))
+            }
+            (VK_SPACE, false) => (self.space_down.take().is_some(), release(self.active_since.take())),
+            (VK_RALT, false) => (false, release(self.active_since.take())),
+            _ => (false, None),
+        }
+    }
+}
+
+/// AltGr keyboards report the right Alt together with a left Ctrl, so that one is allowed.
+#[cfg(windows)]
+unsafe fn right_alt_alone() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    let held = |vk: u32| GetAsyncKeyState(vk as i32) < 0;
+    held(VK_RALT) && ![0xA0, 0xA1, 0xA3, 0xA4, 0x5B, 0x5C].into_iter().any(held)
+}
+
+#[cfg(test)]
+mod alt_space_tests {
+    use super::{AltSpaceChord, ChordEvent, VK_RALT, VK_SPACE};
+    const YES: fn() -> bool = || true;
+    const NO: fn() -> bool = || false;
+
+    #[test]
+    fn space_is_swallowed_until_released_and_alt_never() {
+        let mut c = AltSpaceChord::default();
+        assert_eq!(c.on_key(VK_RALT, true, 0, NO), (false, None));
+        assert_eq!(c.on_key(VK_SPACE, true, 100, YES), (true, Some(ChordEvent::Down)));
+        assert_eq!(c.on_key(VK_SPACE, true, 600, YES), (true, None));
+        assert_eq!(c.on_key(VK_SPACE, false, 1100, YES), (true, Some(ChordEvent::Up { held_ms: 1000 })));
+        assert_eq!(c.on_key(VK_RALT, false, 1150, NO), (false, None));
+    }
+
+    #[test]
+    fn letting_go_of_alt_first_ends_it_but_no_space_leaks() {
+        let mut c = AltSpaceChord::default();
+        c.on_key(VK_SPACE, true, 0, YES);
+        assert_eq!(c.on_key(VK_RALT, false, 400, NO), (false, Some(ChordEvent::Up { held_ms: 400 })));
+        assert_eq!(c.on_key(VK_SPACE, true, 430, NO), (true, None));
+        assert_eq!(c.on_key(VK_SPACE, false, 460, NO), (true, None));
+        assert_eq!(c.on_key(VK_SPACE, true, 500, NO), (false, None));
+        assert_eq!(c.on_key(VK_SPACE, false, 550, NO), (false, None));
+    }
+
+    #[test]
+    fn plain_typing_passes_and_a_missed_release_heals() {
+        let mut c = AltSpaceChord::default();
+        assert_eq!(c.on_key(VK_SPACE, true, 0, NO), (false, None));
+        assert_eq!(c.on_key(VK_SPACE, false, 50, NO), (false, None));
+        c.on_key(VK_SPACE, true, 100, YES);
+        assert_eq!(c.on_key(VK_SPACE, true, 60_000, NO), (false, None));
+        assert_eq!(c.on_key(VK_SPACE, true, 60_100, YES), (true, Some(ChordEvent::Down)));
+    }
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -779,14 +874,14 @@ struct ChordBinding {
 
 const HANDS_FREE_EVENT: &str = "toggle-hands-free";
 
-/// 三个功能里谁设成了「Ctrl + Win」。设置页不让设重；导入的旧配置可能重，语音输入优先。
-fn chord_owner(hf_setting: &str, voice_actions: &[(&'static str, String)]) -> Option<&'static str> {
-    if is_ctrl_win_setting(hf_setting) {
+/// 三个功能里谁设成了这个组合（「Ctrl + Win」或右 Alt + 空格）。设置页不让设重；导入的旧配置可能重，语音输入优先。
+fn chord_owner(chord: &str, hf_setting: &str, voice_actions: &[(&'static str, String)]) -> Option<&'static str> {
+    if hf_setting == chord {
         return Some(HANDS_FREE_EVENT);
     }
     voice_actions
         .iter()
-        .find(|(_, setting)| is_ctrl_win_setting(setting))
+        .find(|(_, setting)| setting == chord)
         .map(|(event, _)| *event)
 }
 
@@ -918,10 +1013,10 @@ mod ctrl_win_tests {
         let actions = |translate: &str, ask: &str| {
             [("toggle-translate", translate.to_string()), ("toggle-ask", ask.to_string())]
         };
-        assert_eq!(chord_owner("AltRight", &actions("", "")), None);
-        assert_eq!(chord_owner("AltRight", &actions(CTRL_WIN_SETTING, "F8")), Some("toggle-translate"));
-        assert_eq!(chord_owner("AltRight", &actions("F8", CTRL_WIN_SETTING)), Some("toggle-ask"));
-        assert_eq!(chord_owner(CTRL_WIN_SETTING, &actions(CTRL_WIN_SETTING, "")), Some(HANDS_FREE_EVENT));
+        assert_eq!(chord_owner(CTRL_WIN_SETTING, "AltRight", &actions("", "")), None);
+        assert_eq!(chord_owner(CTRL_WIN_SETTING, "AltRight", &actions(CTRL_WIN_SETTING, "F8")), Some("toggle-translate"));
+        assert_eq!(chord_owner(CTRL_WIN_SETTING, "AltRight", &actions("F8", CTRL_WIN_SETTING)), Some("toggle-ask"));
+        assert_eq!(chord_owner(CTRL_WIN_SETTING, CTRL_WIN_SETTING, &actions(CTRL_WIN_SETTING, "")), Some(HANDS_FREE_EVENT));
     }
 
     /// 锁屏、UAC 弹窗会吃掉 up。下一次按必须照常触发，不能「按了没反应」。
@@ -975,6 +1070,9 @@ struct HookSharedState {
     /// 哪个功能设成了「Ctrl + Win」；都没设就是 None。
     #[cfg_attr(not(windows), allow(dead_code))]
     chord: Option<ChordBinding>,
+    /// The action on Right Alt + Space, if any.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    alt_space: Option<(&'static str, Mutex<AltSpaceChord>)>,
     hf_setting: String,
     /// AI 整理开关支持单键与鼠标按键；组合键仍由 global_shortcut 处理。
     ai_toggle_key_down: AtomicBool,
@@ -2153,7 +2251,11 @@ impl KeyboardHookManager {
             hf_press_started_ms: AtomicI64::new(0),
             ctrl_combo_reported: AtomicBool::new(false),
             hf_vk_codes,
-            chord: chord_owner(hf_setting, &voice_action_settings(app))
+            alt_space: chord_owner(ALT_SPACE_SETTING, hf_setting, &voice_action_settings(app))
+                .filter(|_| cfg!(windows))
+                .map(|event| (event, Mutex::default())),
+            chord: chord_owner(CTRL_WIN_SETTING, hf_setting, &voice_action_settings(app))
+                .filter(|_| cfg!(windows))
                 .map(|event| ChordBinding { event, keys: Mutex::new(CtrlWinChord::default()) }),
             hf_setting: hf_setting.to_string(),
             ai_toggle_key_down: AtomicBool::new(false),
@@ -2767,6 +2869,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
                     if let Some(chord) = &state.chord {
                         *chord.keys.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = CtrlWinChord::default();
                     }
+                    if let Some((_, keys)) = &state.alt_space {
+                        *keys.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = AltSpaceChord::default();
+                    }
                 }
             });
 
@@ -2984,6 +3089,46 @@ unsafe extern "system" fn low_level_keyboard_proc(
                                 }
                             }
                         });
+                    }
+                }
+
+                if let Some((owner, keys)) = &state.alt_space {
+                    let (swallow, event) = keys
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .on_key(vk, is_kdown, now_ms(), || right_alt_alone());
+                    // Reported as a press of Space, whichever key is let go first.
+                    let (event, vk) = (event.as_ref(), VK_SPACE);
+                    let dictate = *owner == HANDS_FREE_EVENT;
+                    let actions = match event {
+                        // Windows saw only an Alt press; without another key in between, its release
+                        // would activate the menu bar and take the focus. Same cure as the Start menu.
+                        Some(ChordEvent::Down) => [
+                            Some(HookAction::MaskStartMenu),
+                            Some(if dictate { HookAction::HfToggle { vk } } else { HookAction::VoiceAction { event: owner, vk } }),
+                        ],
+                        Some(ChordEvent::Up { held_ms }) => [
+                            Some(if dictate {
+                                HookAction::HfRelease { vk, held_ms: *held_ms }
+                            } else {
+                                HookAction::VoiceRelease { event: owner, vk, held_ms: *held_ms }
+                            }),
+                            None,
+                        ],
+                        _ => [None, None],
+                    };
+                    HOOK_ACTION_TX.with(|tx| {
+                        if let Some(sender) = tx.borrow().as_ref() {
+                            for action in actions.into_iter().flatten() {
+                                if sender.send(action).is_err() {
+                                    TRY_SEND_FAIL_COUNT.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                    });
+                    if swallow {
+                        consumed = true;
+                        return;
                     }
                 }
 

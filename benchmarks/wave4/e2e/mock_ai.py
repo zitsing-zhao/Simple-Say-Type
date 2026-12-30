@@ -6,6 +6,8 @@ import json
 import threading
 import time
 
+from mock_speech import TEXT
+
 
 @dataclass
 class Reply:
@@ -24,8 +26,8 @@ class Reply:
         if self.case == "ai-error":
             return 503, {"error": {"message": "offline test", "type": "server_error"}}
         time.sleep(4 if self.case == "ai-slow" else .25)
-        if self.case in ("edit", "selection-moved"):
-            if "<selected_text>world</selected_text>" not in message:
+        if self.case in ("edit", "edit-keys", "qwen-edit", "selection-moved"):
+            if "<selected_text>world</selected_text>" not in message or (self.case == "qwen-edit") != (TEXT in message):
                 self.invalid = True
             content = "EDITED"
         else:

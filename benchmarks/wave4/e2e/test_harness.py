@@ -35,10 +35,10 @@ class Harness(unittest.TestCase):
 
     def test_schedule(self):
         trials = list(plan("all", [self.trial.clip]*40))
-        self.assertEqual(len(trials), 224)
+        self.assertEqual(len(trials), 225)
         self.assertEqual([t.mode for t in trials[:4]], ["classic", "native", "native", "classic"])
-        native_only = [t for t in trials if t.case in ("edit", "selection-moved")]
-        self.assertEqual([t.mode for t in native_only], ["native"]*2)
+        native_only = [t for t in trials if t.case in ("edit", "edit-keys", "selection-moved")]
+        self.assertEqual([t.mode for t in native_only], ["native"]*3)
         trials = [t for t in trials if t not in native_only]
         for i in range(0, len(trials), 2):
             a, b = trials[i:i+2]
@@ -48,7 +48,7 @@ class Harness(unittest.TestCase):
     def test_qpc_and_reliability(self):
         events = [dict(event=e, qpc=q) for q, e in enumerate(
             ("mic_open", "first_packet", "first_caption", "mic_closed", "final_ready", "insertion_sent"), 10)]
-        row = dict(self.trial.row(), changes=1, decoy_changes=0,
+        row = dict(self.trial.row(), changes=1, decoy_changes=0, menus=0,
                    **measurements(events, 8, 12, 16, 2000))
         self.assertEqual((row["key_open_ms"], row["key_caption_ms"], row["stop_arrival_ms"]), (1, 2, 2))
         check_result(row, "abc", Reply("latency"))
@@ -92,7 +92,7 @@ class Harness(unittest.TestCase):
 class Cloud(unittest.TestCase):
     def test_cloud_runs_are_native_only(self):
         trials = list(plan("cloud", [Clip("a", Path("unused"), 2)]))
-        self.assertEqual(len(trials), 14)
+        self.assertEqual(len(trials), 15)
         self.assertEqual({t.mode for t in trials}, {"native"})
 
     def test_only_the_expected_recognizer_passes(self):

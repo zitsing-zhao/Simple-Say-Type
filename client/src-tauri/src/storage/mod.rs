@@ -12,7 +12,7 @@ pub(crate) const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("shortcutHandsFree", concat!("\"", crate::default_shortcut_hands_free!(), "\"")),
     ("shortcutToggleAi", r#""""#),
     // Rust reads these three directly, before the frontend has written anything.
-    ("shortcutEdit", r#""ControlLeft+MetaLeft""#),
+    ("shortcutEdit", r#""AltRight+Space""#),
     ("workMode", r#""local""#),
     ("localAsr.accelerator", r#""cpu""#),
     ("autoLaunch", "true"),
@@ -61,6 +61,20 @@ pub enum StorageRecovery {
 }
 
 impl Storage {
+    /// 0.4.0-alpha.6 moved Voice Edit from Ctrl + Win to Right Alt + Space. A saved Ctrl + Win is
+    /// the old default, so it follows once. Chosen again later, it stays.
+    pub fn move_edit_shortcut(&self) {
+        const DONE: &str = "shortcutEdit.movedToAltSpace";
+        if self.get(DONE, None) == true {
+            return;
+        }
+        let old = self.get("shortcutEdit", None) == "ControlLeft+MetaLeft"
+            && self.get("shortcutHandsFree", None) != "AltRight";
+        if !old || self.set("shortcutEdit", &"AltRight+Space".into()).is_ok() {
+            let _ = self.set(DONE, &true.into());
+        }
+    }
+
     /// 打开本地库；打不开就把它挪到一边、换新库启动，绝不让应用起不来。
     ///
     /// 原来是 `Storage::new(..).expect(..)`：库文件一坏（断电写到一半、杀毒软件锁住、
@@ -1018,6 +1032,24 @@ mod recovery_tests {
 
         drop(storage);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_edit_shortcut_moves_once() {
+        let shortcut = |s: &Storage| s.get("shortcutEdit", None);
+        let s = Storage::new(":memory:".into()).unwrap();
+        assert_eq!(shortcut(&s), "AltRight+Space");
+        s.set("shortcutEdit", &"ControlLeft+MetaLeft".into()).unwrap();
+        s.move_edit_shortcut();
+        assert_eq!(shortcut(&s), "AltRight+Space");
+        s.set("shortcutEdit", &"ControlLeft+MetaLeft".into()).unwrap();
+        s.move_edit_shortcut();
+        assert_eq!(shortcut(&s), "ControlLeft+MetaLeft");
+
+        let s = Storage::new(":memory:".into()).unwrap();
+        s.set("shortcutEdit", &"F8".into()).unwrap();
+        s.move_edit_shortcut();
+        assert_eq!(shortcut(&s), "F8");
     }
 
     #[test]

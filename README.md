@@ -3,15 +3,15 @@
 A small Windows 10/11 dictation app, adapted from [SayIt](https://github.com/crosswk/SayIt) by crosswk and its contributors. It does two things:
 
 - **Dictate.** Tap Right Ctrl, speak, and tap again to finish. For something short, hold the key and let go when you are done. Captions float on screen while you speak, and the text is inserted once at your cursor. Esc cancels.
-- **Edit by voice.** Select text, hold Ctrl + Win, and say what to change. The text is replaced only if the same selection is still there.
+- **Edit by voice.** Select text, hold Right Alt + Space, and say what to change. The text is replaced only if the same selection is still there.
 
 Speech is recognised on your own PC with SenseVoice Small, so dictation works offline.
 
 **Cloud speech** is off by default. It sends your voice to Qwen (Alibaba's QwenCloud, in Singapore) instead of recognising it on your PC:
 
 - It needs Low-memory mode and your own QwenCloud key for Singapore. It is a paid service.
-- While you dictate, the audio and your vocabulary words are sent to QwenCloud, which may keep them for a time. Nothing is sent for Edit by voice.
-- Except in Raw, Qwen also removes fillers and repeats. In Light nothing else is sent; in Smart the text then goes to your Polish provider as usual.
+- While you dictate or edit by voice, the audio and your vocabulary words are sent to QwenCloud, which may keep them for a time.
+- In dictation, except in Raw, Qwen also removes fillers and repeats. In Light nothing else is sent; in Smart the text then goes to your Polish provider as usual.
 - The app keeps the recording in memory until the text is there. If Qwen fails, is unreachable or takes more than three seconds after you stop, SenseVoice recognises that recording on your PC.
 
 **Polish** is optional and needs your own API key:

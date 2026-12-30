@@ -13,15 +13,16 @@ import wave
 
 BUNDLE = "4afb1f70a17ce8a2264aba9bef8ccecbdec4a070caa3ba8da453e66eab2d3923"
 RELIABILITY = ("opening", "second-key", "cancel", "target-changed", "target-closed",
-               "gap", "ai-error", "ai-slow", "ai-never", "edit", "selection-moved", "password")
-QWEN = ("qwen", "qwen-refused", "qwen-drop", "qwen-silent", "qwen-cancel", "qwen-resources")
+               "gap", "ai-error", "ai-slow", "ai-never", "edit", "edit-keys", "selection-moved", "password")
+QWEN = ("qwen", "qwen-refused", "qwen-drop", "qwen-silent", "qwen-cancel", "qwen-edit", "qwen-resources")
+EDIT = {"edit", "edit-keys", "qwen-edit", "selection-moved"}
 GROUPS = ("fast", "all", "latency", "raw", "smart", "parity", "parity-raw", "parity-light",
           "reliability", "resources", "cloud")
 TIMES = ("key_open_ms", "key_packet_ms", "key_caption_ms", "stop_closed_ms", "stop_final_ms",
          "stop_sent_ms", "stop_arrival_ms", "reload_ms")
 METRICS = TIMES + ("private_bytes", "ws_bytes", "cpu_ms", "cpu_one_core_pct")
 FIELDS = ("case", "mode", "style", "clip", "iteration", "stage", "pid", "ok", "failure",
-          "opens", "closes", "sends", "changes", "decoy_changes", "mock_calls", "chars",
+          "opens", "closes", "sends", "changes", "decoy_changes", "menus", "mock_calls", "chars",
           "text_sha256", "exact", "loaded", "processes", "webviews", "sample_ms") + METRICS
 
 
@@ -73,7 +74,7 @@ def plan(scenario, clips):
             pairs.extend(("latency", style, clips[0], n) for n in range(1, 11))
     for case in RELIABILITY:
         if scenario in ("all", "fast", "reliability", case):
-            ai = case.startswith("ai-") or case in ("edit", "selection-moved")
+            ai = case.startswith("ai-") or case in EDIT
             pairs.append((case, "smart" if ai else "raw", clips[0], 1))
     if scenario in ("all", "fast", "resources"):
         pairs.append(("resources", "raw", clips[0], 1))
@@ -91,7 +92,7 @@ def plan(scenario, clips):
     for i, (case, style, clip, n) in enumerate(pairs):
         for mode in (modes[::-1] if i % 2 else modes):
             # Classic records Voice Edit through the browser, which the harness blocks.
-            if mode == "classic" and (case in ("edit", "selection-moved") or case in QWEN):
+            if mode == "classic" and (case in EDIT or case in QWEN):
                 continue
             yield Trial(case, mode, style, clip, n)
 

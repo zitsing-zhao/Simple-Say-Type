@@ -9,10 +9,9 @@ from desktop import Guard, Hotkey, Target
 from isolated import App, PROFILE, TRACE, Unsafe, frequency, qpc, refuse_other_apps, snapshot, verify, wait_idle
 from mock_ai import Mock, Reply
 from mock_speech import Speech, TEXT
-from run import compare, fail, measurements, report
+from run import EDIT, compare, fail, measurements, report
 
 NO_TEXT = {"opening", "cancel", "gap", "target-changed", "target-closed", "selection-moved", "password", "qwen-cancel"}
-EDIT = {"edit", "selection-moved"}
 
 
 class Trace:
@@ -56,15 +55,16 @@ def check_speech(row, text, speech, seconds):
         if speech.finished:
             fail(row, "cancel_finished_the_request")
         return
-    answered = case in ("qwen", "qwen-resources")
-    if (text == TEXT) != answered:
+    edit = case == "qwen-edit"  # the mock AI checks who heard the instruction
+    answered = edit or case in ("qwen", "qwen-resources")
+    if not edit and (text == TEXT) != answered:
         fail(row, "wrong_recognizer")
     if answered and (speech.audio < seconds * 32000 * .95 or not speech.finished):
         fail(row, "audio_missing")
-    if speech.options and speech.options["disfluency_removal_enabled"] != (row["style"] != "raw"):
+    if speech.options and speech.options["disfluency_removal_enabled"] != (row["style"] != "raw" and not edit):
         fail(row, "clean_up_option")
     # Qwen has done the light clean-up. After a fallback it goes to the AI provider as usual.
-    if row["mock_calls"] != int(row["style"] == "smart" or (light and not answered)):
+    if row["mock_calls"] != int(edit or row["style"] == "smart" or (light and not answered)):
         fail(row, "polish_requests")
 
 
@@ -75,7 +75,9 @@ def check_result(row, text, reply):
     if case != "password" and row["opens"] != 1:
         fail(row, "missing_capture")
     # An EDIT control reports a replaced selection as two changes: removed, then inserted.
-    limit = 2 if case == "edit" and text == "hello EDITED again" else 1
+    limit = 2 if case in EDIT and text == "hello EDITED again" else 1
+    if row["menus"]:
+        fail(row, "window_menu_opened")
     if row["decoy_changes"] or row["changes"] > limit or row["sends"] > 1:
         fail(row, "wrong_or_duplicate_insertion")
     if reply.invalid or (row["style"] == "raw" and reply.calls):
@@ -98,7 +100,7 @@ def check_result(row, text, reply):
         return
     if not 1 <= row["changes"] <= limit or row["sends"] != 1 or not text:
         fail(row, "missing_insert")
-    if case == "edit" and text != "hello EDITED again":
+    if case in EDIT and text != "hello EDITED again":
         fail(row, "edit_failed")
     if case in ("ai-slow", "ai-never") and row["stop_arrival_ms"] != "" and row["stop_final_ms"] != "":
         if row["stop_arrival_ms"] - row["stop_final_ms"] >= 4000:
@@ -145,7 +147,7 @@ def dictate(app, trial, mock, speech, rows, stage="dictation"):
     mock.reply = reply = Reply(case)
     target = Target(password=case == "password")
     other = None
-    key = Hotkey(app, case in EDIT)
+    key = Hotkey(app, case)
     down = stop = None
     text = ""
     try:
@@ -216,7 +218,7 @@ def dictate(app, trial, mock, speech, rows, stage="dictation"):
             arrival = target.arrivals[0] if target.arrivals else None
             row.update(measurements(events, down, stop, arrival, hz),
                        changes=len(target.arrivals), decoy_changes=len(other.arrivals) if other else 0,
-                       mock_calls=reply.calls, chars=len(text), text_sha256=sha256(text.encode()).hexdigest())
+                       menus=target.menus, mock_calls=reply.calls, chars=len(text), text_sha256=sha256(text.encode()).hexdigest())
             check_result(row, text, reply)
             if case.startswith("qwen"):
                 check_speech(row, text, speech, trial.clip.seconds)

@@ -5,9 +5,16 @@ describe('shortcut choices', () => {
   it('never offers the key the other action uses', () => {
     for (const taken of SHORTCUT_CHOICES) {
       const left = choicesExcept(taken.value, '').map((choice) => choice.value)
-      expect(left).toHaveLength(SHORTCUT_CHOICES.length - 1)
+      expect(left).toHaveLength(SHORTCUT_CHOICES.length - (taken.value.startsWith('AltRight') ? 2 : 1))
       expect(left).not.toContain(taken.value)
     }
+  })
+
+  it('does not offer Right Alt next to Right Alt + Space', () => {
+    const values = (other: string) => choicesExcept(other, '').map((choice) => choice.value)
+    expect(values('AltRight+Space')).not.toContain('AltRight')
+    expect(values('AltRight')).not.toContain('AltRight+Space')
+    expect(values('ControlRight')).toContain('AltRight+Space')
   })
 
   it('keeps showing a saved key that is not in the list', () => {

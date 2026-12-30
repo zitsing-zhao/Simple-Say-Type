@@ -13,6 +13,8 @@ import psutil
 ID = "com.simplesaytype.e2e"
 PROFILE = Path(os.environ["LOCALAPPDATA"]) / ID
 TRACE = PROFILE / "wave4-timing.jsonl"
+# Voice Edit with its real default keys instead of F14.
+REAL_KEYS = {"edit-keys", "qwen-edit"}
 EXES = {"simple-say-type.exe", "sayit.exe"}
 MODEL = PROFILE / "models/sensevoice-small-gguf/SenseVoiceSmall-Q8_0.gguf"
 
@@ -78,7 +80,7 @@ def seed(mode, style, case):
     settings = {
         "runtime.nativeEnabled": mode == "native", "workMode": "local",
         "runtime.nativeMic": "", "selectedMic": "", "micLastGoodDevice": "",
-        "shortcutHandsFree": "F13", "shortcutEdit": "F14", "shortcutPTT": "",
+        "shortcutHandsFree": "F13", "shortcutEdit": "AltRight+Space" if case in REAL_KEYS else "F14", "shortcutPTT": "",
         "shortcutTranslate": "", "shortcutAsk": "", "shortcutToggleAi": "",
         "localAsr.modelId": "sensevoice-small-gguf", "localAsr.modelsDir": "",
         "localAsr.language": "auto", "localAsr.accelerator": "cpu",

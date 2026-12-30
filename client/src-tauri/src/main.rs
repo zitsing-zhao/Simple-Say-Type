@@ -610,6 +610,7 @@ fn main() {
     // 独立的「按住说话」键 0.2.8 起并入免提键（按住免提键说话、松开即停，见 issue #110）：
     // 存量值一律清掉，运行时也不再读它，见 defaults::SHORTCUT_PTT。不清的话诊断报告、配置导出里
     // 还挂着一个界面上看不见、改不了的键；导入旧配置也会把它带回来。
+    storage.move_edit_shortcut();
     let ptt_setting_val = storage.get("shortcutPTT", None);
     if ptt_setting_val.as_str().is_some_and(|s| !s.is_empty()) {
         match storage.set("shortcutPTT", &serde_json::json!("")) {

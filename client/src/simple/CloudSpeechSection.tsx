@@ -8,7 +8,7 @@ import { ApiKeyRow } from './ApiKeyRow'
 import { CLOUD_SPEECH_KEY, cloudSpeechNote, readCloudSpeechProblem, type CloudSpeechProblem } from './cloudSpeech'
 import { CardGroup, SectionLabel, SettingRow } from './SettingPrimitives'
 
-/** Optional recognition by Qwen instead of the local model. Dictation in low-memory mode only. */
+/** Optional recognition by Qwen instead of the local model. Low-memory mode only. */
 export function CloudSpeechSection({ native }: { native: boolean }) {
   const t = useT()
   const [enabled, setEnabled] = useState<boolean | null>(null)
@@ -79,7 +79,7 @@ export function CloudSpeechSection({ native }: { native: boolean }) {
     <section aria-labelledby="cloud-speech-heading" className="simple-section">
       <SectionLabel><span id="cloud-speech-heading">Cloud speech</span></SectionLabel>
       <CardGroup divided>
-        <SettingRow id="cloud-speech" title="Recognize dictation with Qwen"
+        <SettingRow id="cloud-speech" title="Recognize speech with Qwen"
           note={<span role="status">
             {error || (enabled === null ? '' : cloudSpeechNote({ native, enabled, keySaved, problem }))}
           </span>}>
@@ -90,8 +90,8 @@ export function CloudSpeechSection({ native }: { native: boolean }) {
         <div className="simple-field">
           <p className="simple-row-note">
             When this is on, your voice and your vocabulary words go to Alibaba’s QwenCloud in Singapore while
-            you dictate, and it may keep them for a time. It is a paid service. Unless the style is Raw, Qwen also
-            removes fillers and repeats. Voice edits are still recognized on this PC.
+            you dictate or edit by voice, and it may keep them for a time. It is a paid service. Unless the style is
+            Raw, Qwen also removes fillers and repeats from dictation.
           </p>
         </div>
         {(enabled || keySaved) && (

@@ -8,7 +8,8 @@ import win32api
 import win32con as wc
 import win32gui as gui
 
-from isolated import Unsafe, qpc, refuse_other_apps
+from isolated import REAL_KEYS, Unsafe, qpc, refuse_other_apps
+from run import EDIT
 
 USER = c.windll.user32
 
@@ -73,10 +74,11 @@ class Target:
     def __init__(self, password=False):
         self.arrivals = []
         self.armed = False
+        self.menus = 0
         cls = gui.WNDCLASS()
         cls.hInstance = self.instance = win32api.GetModuleHandle(None)
         cls.lpszClassName = self.name = f"Wave4Edit{qpc()}"
-        cls.lpfnWndProc = {wc.WM_COMMAND: self.command}
+        cls.lpfnWndProc = {wc.WM_COMMAND: self.command, wc.WM_SYSCOMMAND: self.system}
         gui.RegisterClass(cls)
         self.hwnd = gui.CreateWindow(self.name, "Wave 4 test target", wc.WS_OVERLAPPEDWINDOW,
                                      100, 100, 650, 260, 0, 0, self.instance, None)
@@ -88,6 +90,13 @@ class Target:
         if self.armed and wp >> 16 == wc.EN_CHANGE and lp == self.edit:
             self.arrivals.append(qpc())
         return 0
+
+    def system(self, hwnd, msg, wp, lp):
+        # An Alt tap or Alt+Space that got through. The menu itself would block this thread.
+        if wp & 0xFFF0 == wc.SC_KEYMENU:
+            self.menus += 1
+            return 0
+        return gui.DefWindowProc(hwnd, msg, wp, lp)
 
     def focus(self, selection=False):
         gui.ShowWindow(self.hwnd, wc.SW_SHOW)
@@ -123,10 +132,16 @@ class Target:
 
 
 class Hotkey:
-    def __init__(self, app, edit):
+    def __init__(self, app, case):
         self.app = app
-        self.vk = 0x7d if edit else 0x7c
-        self.scan = win32api.MapVirtualKey(self.vk, 0) or (0x64 + self.vk - 0x7c)
+        if case in REAL_KEYS:
+            alt, space = (0xA5, 0x38, wc.KEYEVENTF_EXTENDEDKEY), (0x20, 0x39, 0)
+            self.keys = [alt, space]
+            # Both orders of letting go are natural.
+            self.ups = [space, alt] if case == "edit-keys" else [alt, space]
+        else:
+            vk = 0x7d if case in EDIT else 0x7c
+            self.keys = self.ups = [(vk, win32api.MapVirtualKey(vk, 0) or (0x64 + vk - 0x7c), 0)]
         self.held = False
 
     def send(self, target, down):
@@ -134,12 +149,18 @@ class Hotkey:
         target.require_focus()
         if self.held == down:
             raise Unsafe("unbalanced test hotkey")
+        self.held = True
         stamp = qpc()
-        win32api.keybd_event(self.vk, self.scan, 0 if down else wc.KEYEVENTF_KEYUP, 0)
+        for i, (vk, scan, flags) in enumerate(self.keys if down else self.ups):
+            if i:
+                self.app.wait(.06)
+                stamp = qpc() if down else stamp
+            win32api.keybd_event(vk, scan, flags | (0 if down else wc.KEYEVENTF_KEYUP), 0)
         self.held = down
         return stamp
 
     def release(self):
         if self.held:
-            win32api.keybd_event(self.vk, self.scan, wc.KEYEVENTF_KEYUP, 0)
+            for vk, scan, flags in self.ups:
+                win32api.keybd_event(vk, scan, flags | wc.KEYEVENTF_KEYUP, 0)
             self.held = False

@@ -25,7 +25,7 @@ export const DEFAULTS: Record<string, unknown> = {
   // ── 工作模式 ──
   workMode: 'local', // 可选: 'server' | 'cloud_api' | 'local'
   'runtime.nativeEnabled': false, // Windows only, read by Rust at process startup.
-  'cloudSpeech.enabled': false, // Sends the voice to Qwen. Read by the native recorder at each dictation.
+  'cloudSpeech.enabled': false, // Sends the voice to Qwen. Read by the native recorder at each recording.
 
   // ── 快捷键 ──
   // 按住说话。旧单键保持 DOM code；组合键使用物理 code 格式，如 'ControlLeft+MetaLeft' 或 'ControlLeft+KeyK'。
@@ -44,7 +44,7 @@ export const DEFAULTS: Record<string, unknown> = {
   // AI 整理总开关。留空 = 不注册，避免升级时意外占用用户已有的全局组合键。
   shortcutToggleAi: '',
   // 选中文字后按住说话，用说的修改它。要有 AI 密钥。
-  shortcutEdit: 'ControlLeft+MetaLeft',
+  shortcutEdit: 'AltRight+Space',
   // true = tap to start, tap again to finish; holding and letting go also works. false = hold only.
   tapToToggle: true,
   // raw | light | smart. AI gets about 2 s, then the recognised text is inserted.
