@@ -387,7 +387,7 @@ export default function Overlay() {
     state === 'thinking' || state === 'inserted' || state === 'toast' || state === 'error',
     CAPTION_FADE_OUT_MS,
   )
-  // Quiet mode pill only for non-default voice actions (e.g. Edit selection); no mic name flashing.
+  // Quiet mode pill only for non-default voice actions (e.g. Edit selected text); no mic name flashing.
   const showModeHint = Boolean(modeLabel.trim() && (visuallyListening || state === 'thinking'))
 
   const { text: timerText, countdown: inCountdown } = useMemo(

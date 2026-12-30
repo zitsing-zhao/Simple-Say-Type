@@ -1,6 +1,6 @@
 [package]
 name = "simple-say-type"
-version = "0.4.0-alpha.7"
+version = "0.4.0-alpha.8"
 # Adapted from SayIt (https://github.com/crosswk/SayIt) by Liu Qianglong and contributors.
 authors = ["Liu Qianglong", "Claude", "Ziqing Zhao"]
 license = "AGPL-3.0-only"

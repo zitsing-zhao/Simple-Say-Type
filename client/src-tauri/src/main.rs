@@ -811,7 +811,8 @@ fn main() {
             // 并根据启动方式决定是否显示主窗口：
             // 开机自启会带 --minimized 参数 → 保持隐藏，静默停留在托盘
             // 用户手动打开则正常显示（窗口配置为 visible:false，需显式 show）
-            let launched_minimized = std::env::args().any(|arg| arg == "--minimized");
+            let launched_minimized = std::env::args().any(|arg| arg == "--minimized")
+                && std::env::var_os("SST_SHOW_SETTINGS").is_none();
             // 自动更新安装完成后，看门人进程会带 --open-about 重新拉起本程序，
             // 用于自动打开并跳转到关于页，让用户能确认更新已生效。
             let launched_open_about = std::env::args().any(|arg| arg == "--open-about");

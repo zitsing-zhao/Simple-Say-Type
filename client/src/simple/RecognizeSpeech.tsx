@@ -1,0 +1,153 @@
+import { useCallback, useEffect, useState } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { useT } from '@/i18n/useT'
+import { deleteApiKey, hasApiKey, saveApiKey, SPEECH_KEY_ID } from '@/services/secrets'
+import { getSetting, setSetting } from '@/services/store'
+import { ApiKeyRow } from './ApiKeyRow'
+import { CLOUD_SPEECH_KEY, qwenMessage, readCloudSpeechProblem, type CloudSpeechProblem } from './cloudSpeech'
+import { useLowMemoryMode } from './nativeMode'
+import { Message, RestartButton, reveal, SettingRow, SettingSelect } from './SettingPrimitives'
+
+const OPTIONS = [{ value: 'pc', label: 'On this PC' }, { value: 'qwen', label: 'Qwen' }]
+
+/** Where speech is recognized. Qwen sends the voice away and costs money, so it takes a second step. */
+export function RecognizeSpeech({ native, mic, micLabel }: { native: boolean; mic: string; micLabel: string }) {
+  const t = useT()
+  const mode = useLowMemoryMode(mic, micLabel)
+  const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [problem, setProblem] = useState<CloudSpeechProblem | null>(null)
+  const [settingUp, setSettingUp] = useState(false)
+  const [keySaved, setKeySaved] = useState<boolean | null>(null)
+  const [replacingKey, setReplacingKey] = useState(false)
+  const [keyInput, setKeyInput] = useState('')
+  const [savingKey, setSavingKey] = useState(false)
+  const [keyError, setKeyError] = useState('')
+  const [error, setError] = useState('')
+
+  const refresh = useCallback(() => {
+    void readCloudSpeechProblem().then(setProblem, () => setProblem(null))
+  }, [])
+
+  useEffect(() => {
+    void getSetting<unknown>(CLOUD_SPEECH_KEY, false).then((on) => setEnabled(on === true))
+      .catch(() => setError('Couldn’t read this setting.'))
+    void hasApiKey(SPEECH_KEY_ID).then(setKeySaved, () => setKeySaved(false))
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => window.removeEventListener('focus', refresh)
+  }, [refresh])
+
+  const editKey = (value: string, replacing = replacingKey) => {
+    setKeyInput(value)
+    setReplacingKey(replacing)
+    setKeyError('')
+  }
+
+  const turn = async (on: boolean) => {
+    setError('')
+    if (on && !native && !await mode.turn(true)) return
+    try {
+      await setSetting(CLOUD_SPEECH_KEY, on)
+      setEnabled(on)
+      setSettingUp(false)
+      editKey('', false)
+    } catch {
+      setError('Couldn’t apply this setting. Try again.')
+    }
+  }
+
+  const saveKey = async () => {
+    const key = keyInput.trim()
+    if (!key || savingKey) return
+    setSavingKey(true)
+    try {
+      await saveApiKey(SPEECH_KEY_ID, key)
+      setKeySaved(true)
+      setProblem(null)
+      editKey('', false)
+    } catch {
+      setKeyError(t('simple.polish.secretSaveFailed'))
+    } finally {
+      setSavingKey(false)
+    }
+  }
+
+  const removeKey = async () => {
+    try {
+      await deleteApiKey(SPEECH_KEY_ID)
+      setKeySaved(false)
+      editKey('', false)
+    } catch {
+      setKeyError(t('simple.polish.secretDeleteFailed'))
+    }
+  }
+
+  const known = enabled !== null && keySaved !== null
+  const inUse = known && enabled && keySaved && native
+  const message = known && mode.status && !settingUp
+    ? qwenMessage({ enabled, keySaved, status: mode.status, problem })
+    : null
+
+  const fix = {
+    restart: <RestartButton />,
+    mode: <Button variant="outline" onClick={() => { void mode.turn(true) }}>Turn on</Button>,
+    key: (
+      <Button variant="outline" onClick={() => { if (keySaved) editKey('', true); else setSettingUp(true) }}>
+        {keySaved ? 'Replace key' : 'Add key'}
+      </Button>
+    ),
+  }
+
+  const keyRow = (
+    <ApiKeyRow
+      id="qwen-key"
+      label="QwenCloud API key"
+      keySaved={keySaved}
+      replacingKey={replacingKey}
+      keyInput={keyInput}
+      savingKey={savingKey}
+      secretError={keyError}
+      onChange={(value) => editKey(value)}
+      onSave={() => { void saveKey() }}
+      onReplace={() => editKey('', true)}
+      onRemove={() => { void removeKey() }}
+      onCancel={() => editKey('', false)}
+    />
+  )
+
+  return (
+    <>
+      <SettingRow id="recognize-speech" title="Recognize speech">
+        {known && (
+          <SettingSelect value={inUse ? 'qwen' : 'pc'} options={OPTIONS} labelledBy="recognize-speech"
+            onChange={(value) => { if (value === 'qwen') setSettingUp(true); else void turn(false) }} />
+        )}
+      </SettingRow>
+      {(error || mode.error) && <Message>{error || mode.error}</Message>}
+      {message && (
+        <Message problem={message.fix !== 'restart'} action={message.fix && fix[message.fix]}>
+          {message.text}{message.fix === 'restart' && mode.micNote}
+        </Message>
+      )}
+      {settingUp ? (
+        <div ref={reveal} className="simple-step">
+          <p>
+            Your voice and your vocabulary go to Alibaba’s QwenCloud in Singapore while you dictate or edit selected
+            text. It may keep them for a time. It is a paid service.
+          </p>
+          <p>
+            Unless the style is Raw, Qwen also removes fillers and repeats. If it fails or is slow, your speech is
+            recognized on this PC.
+          </p>
+          {!native && <p>Qwen needs low-memory mode (experimental). It is turned on too, and the app has to restart.</p>}
+          {keyRow}
+          <div className="simple-actions">
+            <Button variant="ghost" onClick={() => { void turn(false) }}>Cancel</Button>
+            <Button disabled={!keySaved || replacingKey} onClick={() => { void turn(true) }}>Use Qwen</Button>
+          </div>
+        </div>
+      ) : inUse && (replacingKey || message?.fix !== 'key') && keyRow}
+    </>
+  )
+}

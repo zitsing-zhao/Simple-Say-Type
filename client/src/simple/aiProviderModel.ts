@@ -89,12 +89,3 @@ export function buildConnectionTestRequest(draft: ProviderDraft): ConnectionTest
     },
   }
 }
-
-export function formatEndpointHost(url: string): string {
-  try {
-    const parsed = new URL(url)
-    return `${parsed.host}${parsed.pathname.replace(/\/$/, '')}`
-  } catch {
-    return url
-  }
-}

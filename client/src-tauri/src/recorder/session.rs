@@ -212,7 +212,7 @@ fn record(
     }
     let s = Settings::read(&db, edit)?;
     if edit && !s.profile.ready() {
-        return Err("Add an API key in Settings to edit text by voice");
+        return Err("Editing needs an API key");
     }
     out.send(Report::Options {
         tap: flag(&db, "tapToToggle", true),

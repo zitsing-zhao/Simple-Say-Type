@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { quotaCap } from '@/services/transcription/quotaFallback'
-import backupSource from './BackupSection.tsx?raw'
+import backupSource from './PolishAdvanced.tsx?raw'
 import { BACKUP_PRIMARY, BACKUP_PROVIDER, backupStatus, formatCents, parseLimit, storedLimit } from './backupModel'
 
 describe('backup spending limit', () => {

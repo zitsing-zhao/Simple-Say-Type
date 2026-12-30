@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { invoke } from '@/services/bridge'
 import { listNativeInputs } from '@/services/nativeCapture'
 import { endpointKey } from '@/services/micRouting'
@@ -26,14 +27,15 @@ const REASONS: Record<string, string> = {
   mute_system_audio: 'muting other sounds while recording is on',
 }
 
-export function statusNote(status: RuntimeStatus): string {
+/** What to say about low-memory mode, or about `feature` that needs it. null when it is as chosen. */
+export function modeMessage(status: RuntimeStatus, feature = 'Low-memory mode'): { text: string; restart: boolean } | null {
   if (status.enabled && status.blocked) {
-    return `On, but not used because ${REASONS[status.blocked] ?? 'a setting needs the normal mode'}.`
+    return { text: `${feature} is not used, because ${REASONS[status.blocked] ?? 'a setting needs the normal mode'}.`, restart: false }
   }
   if (status.enabled !== (status.mode === 'native')) {
-    return 'Quit from the tray icon and start the app again to apply this.'
+    return { text: `${feature} ${status.enabled ? 'starts' : 'stops'} after a restart.`, restart: true }
   }
-  return 'Experimental. Uses much less memory while waiting in the tray.'
+  return null
 }
 
 /** The Windows device with the same name as the browser's. '' if there is none, or more than one. */
@@ -43,10 +45,10 @@ export function matchMicrophone(label: string, devices: { uid: string; name: str
   return hits.length === 1 ? hits[0].uid : ''
 }
 
-export const readRuntimeStatus = () => invoke<RuntimeStatus>('runtime_status')
+const readRuntimeStatus = () => invoke<RuntimeStatus>('runtime_status')
 
 /** Returns false if the chosen microphone could not be carried over; the system default is used then. */
-export async function setNativeMode(on: boolean, selectedMic: string, micLabel: string): Promise<boolean> {
+async function setNativeMode(on: boolean, selectedMic: string, micLabel: string): Promise<boolean> {
   let carried = true
   if (on && await getSetting<string | null>(NATIVE_MIC_KEY, null) === null) {
     const uid = selectedMic ? matchMicrophone(micLabel, await listNativeInputs()) : ''
@@ -55,4 +57,30 @@ export async function setNativeMode(on: boolean, selectedMic: string, micLabel: 
   }
   await setSetting(ENABLED_KEY, on)
   return carried
+}
+
+/** `mic` and `micLabel`: the microphone of the normal mode, carried over to the low-memory mode. */
+export function useLowMemoryMode(mic: string, micLabel: string) {
+  const [status, setStatus] = useState<RuntimeStatus | null>(null)
+  const [micLost, setMicLost] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    void readRuntimeStatus().then(setStatus).catch(() => setError('Couldn’t read this setting.'))
+  }, [])
+
+  const turn = async (on: boolean) => {
+    setError('')
+    try {
+      const carried = await setNativeMode(on, mic, micLabel)
+      setMicLost(on && !carried)
+      setStatus(await readRuntimeStatus())
+      return true
+    } catch {
+      setError('Couldn’t apply this setting. Try again.')
+      return false
+    }
+  }
+
+  return { status, turn, error, micNote: micLost ? ' It will use the Automatic microphone.' : '' }
 }

@@ -3,14 +3,14 @@
 A small Windows 10/11 dictation app, adapted from [SayIt](https://github.com/crosswk/SayIt) by crosswk and its contributors. It does two things:
 
 - **Dictate.** Tap Right Ctrl, speak, and tap again to finish. For something short, hold the key and let go when you are done. Captions float on screen while you speak, and the text is inserted once at your cursor. Esc cancels.
-- **Edit by voice.** Select text, hold Right Alt + Space, and say what to change. The text is replaced only if the same selection is still there.
+- **Edit selected text.** Select text, hold Right Alt + Space, and say what to change. The text is replaced only if the same selection is still there.
 
 Speech is recognised on your own PC with SenseVoice Small, so dictation works offline.
 
-**Cloud speech** is off by default. It sends your voice to Qwen (Alibaba's QwenCloud, in Singapore) instead of recognising it on your PC:
+**Qwen** can recognise your speech instead of your PC. You choose it under Dictation, Recognize speech. It is off by default, because it sends your voice to Alibaba's QwenCloud in Singapore:
 
-- It needs Low-memory mode and your own QwenCloud key for Singapore. It is a paid service.
-- While you dictate or edit by voice, the audio and your vocabulary words are sent to QwenCloud, which may keep them for a time.
+- It needs low-memory mode and your own QwenCloud key for Singapore. It is a paid service.
+- While you dictate or edit selected text, the audio and your vocabulary words are sent to QwenCloud, which may keep them for a time.
 - In dictation, except in Raw, Qwen also removes fillers and repeats. In Light nothing else is sent; in Smart the text then goes to your Polish provider as usual.
 - The app keeps the recording in memory until the text is there. If Qwen fails, is unreachable or takes more than three seconds after you stop, SenseVoice recognises that recording on your PC.
 
@@ -20,9 +20,9 @@ Speech is recognised on your own PC with SenseVoice Small, so dictation works of
 - **Light** fixes punctuation, fillers and obvious mistakes.
 - **Smart** (the default) also turns spoken phrasing into natural writing in your own voice. It adapts slightly to chat, email, coding or notes.
 
-It works with Groq (the default), OpenAI, OpenRouter, or another OpenAI-compatible address. Each dictation sends the text, the kind of writing (such as "chat") and any vocabulary entries that appear in it. This service never gets audio, window titles or surrounding text. If the answer takes longer than two seconds, fails or looks wrong, the text recognised on your PC is inserted instead. Editing by voice also uses this service: it sends the selected text and your spoken instruction.
+It works with Groq (the default), OpenAI, OpenRouter, or another OpenAI-compatible address. Each dictation sends the text, the kind of writing (such as "chat") and any vocabulary entries that appear in it. This service never gets audio, window titles or surrounding text. If the answer takes longer than two seconds, fails or looks wrong, the text recognised on your PC is inserted instead. Editing selected text also uses this service: it sends the selected text and your spoken instruction.
 
-**Backup for Polish** is off by default. If you turn it on under Polish, requests that Groq turns down because of a usage limit or a server error go to DeepSeek V4.1 Flash through OpenRouter instead. It needs a separate OpenRouter key and may cost money:
+**Backup for Polish** is off by default. If you turn it on under Polish, Advanced, requests that Groq turns down because of a usage limit or a server error go to DeepSeek V4.1 Flash through OpenRouter instead. It needs a separate OpenRouter key and may cost money:
 
 - You set a monthly limit in US dollars. Each try counts as at least one cent, even if it fails, so $1.00 allows up to 100 tries. The real charge is usually lower. The limit covers only this app's backup requests and resets on the 1st (UTC).
 - The same text is sent as to Groq, and only to hosts that OpenRouter lists as neither keeping it nor training on it.

@@ -5,7 +5,6 @@ import simpleAppSource from './SimpleApp.tsx?raw'
 import {
   buildConnectionTestRequest,
   findProviderInfo,
-  formatEndpointHost,
   persistProviderSettings,
   resolveProviderDraft,
   saveProviderSecret,
@@ -113,11 +112,6 @@ describe('AI provider switching and persistence', () => {
         model: 'gpt-4o-mini',
       },
     })
-  })
-
-  it('formats endpoint hosts cleanly for display', () => {
-    expect(formatEndpointHost('https://api.groq.com/openai/v1')).toBe('api.groq.com/openai/v1')
-    expect(formatEndpointHost('not-a-url')).toBe('not-a-url')
   })
 
   it('never calls setSetting with an API key anywhere in the settings UI', () => {

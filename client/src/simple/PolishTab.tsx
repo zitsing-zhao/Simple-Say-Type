@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Check, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-
 import { useT } from '@/i18n/useT'
 import { describeProviderError } from '@/lib/errorMessages'
 import * as bridge from '@/services/bridge'
@@ -20,7 +19,6 @@ import { getSetting, setSetting } from '@/services/store'
 import {
   buildConnectionTestRequest,
   findProviderInfo,
-  formatEndpointHost,
   persistProviderSettings,
   resolveProviderDraft,
   saveProviderSecret,
@@ -28,8 +26,8 @@ import {
   type ProviderDraft,
 } from './aiProviderModel'
 import { ApiKeyRow } from './ApiKeyRow'
-import { BackupSection } from './BackupSection'
-import { CardGroup, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
+import { PolishAdvanced } from './PolishAdvanced'
+import { CardGroup, Good, Message, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
 
 type TestState =
   | { kind: 'idle' }
@@ -57,7 +55,7 @@ export function PolishTab({ warning, onClearWarning }: {
   const [styleLoaded, setStyleLoaded] = useState(false)
 
   const [draft, setDraft] = useState<ProviderDraft>(() => switchProviderDraft(AI_PROVIDER_LIST[0].id))
-  const [keySaved, setKeySaved] = useState(false)
+  const [keySaved, setKeySaved] = useState<boolean | null>(null)
   const [replacingKey, setReplacingKey] = useState(false)
   const [keyInput, setKeyInput] = useState('')
   const [savingKey, setSavingKey] = useState(false)
@@ -183,49 +181,68 @@ export function PolishTab({ warning, onClearWarning }: {
         'test_ai_connection',
         buildConnectionTestRequest(draft),
       )
-      setTestState(
-        result.ok
-          ? { kind: 'ok' }
-          : { kind: 'error', message: describeProviderError(result.message).message },
-      )
+      if (!result.ok) {
+        setTestState({ kind: 'error', message: describeProviderError(result.message).message })
+        return
+      }
+      setTestState({ kind: 'ok' })
+      if (warning?.provider === draft.provider) onClearWarning()
     } catch (error) {
       setTestState({ kind: 'error', message: describeProviderError(error).message })
     }
   }
 
-  const styleDesc = style === 'raw'
-    ? t('simple.polish.descRaw')
-    : style === 'light'
-      ? t('simple.polish.descLight')
-      : t('simple.polish.descSmart')
+  const styleText = {
+    raw: t('simple.polish.descRaw'),
+    light: t('simple.polish.descLight'),
+    smart: t('simple.polish.descSmart'),
+  }[style]
 
-  const providerOptions = AI_PROVIDER_LIST.map((item) => ({
-    value: item.id,
-    label: item.label,
-  }))
+  const startReplacing = (replacing: boolean) => {
+    setReplacingKey(replacing)
+    setKeyInput('')
+    setSecretError('')
+  }
+
+  const modelField = (
+    <div className="simple-field">
+      <label htmlFor="ai-model">{t('simple.polish.modelLabel')}</label>
+      <Input
+        id="ai-model"
+        value={draft.model}
+        placeholder={t('simple.polish.modelPlaceholder')}
+        onChange={(e) => {
+          setDraft((prev) => ({ ...prev, model: e.target.value }))
+          setTestState({ kind: 'idle' })
+        }}
+        onBlur={() => { void flushDraft() }}
+        onKeyDown={(e) => { if (e.key === 'Enter') void flushDraft() }}
+      />
+    </div>
+  )
 
   return (
     <>
       <PageHeading>{t('simple.tab.polish')}</PageHeading>
       {warning && (
-        <div className="simple-warning" role="alert">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-          <p>
+        <CardGroup>
+          <Message action={warning.reason === 'key' && warning.provider === draft.provider
+            ? <Button variant="outline" onClick={() => startReplacing(true)}>{t('simple.polish.warnReplace')}</Button>
+            : <Button variant="ghost" onClick={onClearWarning}>{t('simple.polish.warnDismiss')}</Button>}>
             {t(warning.reason === 'credit' ? 'simple.polish.warnCredit' : 'simple.polish.warnKey', {
               provider: AI_PROVIDER_LIST.find((p) => p.id === warning.provider)?.label ?? warning.provider,
             })}
-          </p>
-          <Button variant="ghost" size="sm" onClick={onClearWarning}>{t('simple.polish.warnDismiss')}</Button>
-        </div>
+          </Message>
+        </CardGroup>
       )}
-      <section aria-labelledby="polish-style-heading">
-        <SectionLabel><span id="polish-style-heading">Output style</span></SectionLabel>
-        <div className="simple-choices" role="radiogroup" aria-labelledby="polish-style-heading" aria-describedby="polish-style-note">
+      <section>
+        <SectionLabel><span id="polish-style-heading">{t('simple.polish.sectionStyle')}</span></SectionLabel>
+        <div className="simple-choices" role="radiogroup" aria-labelledby="polish-style-heading" aria-describedby="polish-style-text">
           {([
-            { value: 'raw', label: t('simple.polish.styleRaw') },
-            { value: 'light', label: t('simple.polish.styleLight') },
-            { value: 'smart', label: 'Smart Natural' },
-          ] as const).map(({ value, label }) => (
+            ['raw', t('simple.polish.styleRaw')],
+            ['light', t('simple.polish.styleLight')],
+            ['smart', t('simple.polish.styleSmart')],
+          ] as const).map(([value, label]) => (
             <label key={value} className="simple-choice">
               <input type="radio" name="polish-style" checked={style === value} disabled={!styleLoaded}
                 onChange={() => { void handleStyleChange(value) }} />
@@ -233,27 +250,24 @@ export function PolishTab({ warning, onClearWarning }: {
             </label>
           ))}
         </div>
-        <p id="polish-style-note" className="simple-style-note" aria-live="polite">
-          {styleDesc}
-        </p>
-        {style !== 'raw' && !keySaved && <p className="simple-style-key-note">{t('simple.polish.noKeyNote')}</p>}
+        <CardGroup className="simple-style-text">
+          <p id="polish-style-text" aria-live="polite">{styleText}</p>
+          {style !== 'raw' && keySaved === false && <p>{t('simple.polish.noKeyNote')}</p>}
+        </CardGroup>
       </section>
 
-      <section className="simple-section" aria-labelledby="ai-provider-heading">
-        <SectionLabel><span id="ai-provider-heading">{t('simple.polish.sectionProvider')}</span></SectionLabel>
+      <section className="simple-section">
+        <SectionLabel>{t('simple.polish.sectionProvider')}</SectionLabel>
         <CardGroup divided>
-          <SettingRow id="ai-provider-label" title={t('simple.polish.providerLabel')}
-            note={!providerInfo.urlEditable && providerInfo.defaultUrl
-              ? formatEndpointHost(providerInfo.defaultUrl) : undefined}>
-            <SettingSelect value={draft.provider} options={providerOptions} labelledBy="ai-provider-label"
+          <SettingRow id="ai-provider-label" title={t('simple.polish.providerLabel')}>
+            <SettingSelect value={draft.provider} labelledBy="ai-provider-label"
+              options={AI_PROVIDER_LIST.map(({ id, label }) => ({ value: id, label }))}
               onChange={(value) => { void handleProviderChange(value) }} />
           </SettingRow>
 
           {providerInfo.urlEditable && (
             <div className="simple-field">
-              <label htmlFor="ai-api-url" className="simple-field-label">
-                {t('simple.polish.addressLabel')}
-              </label>
+              <label htmlFor="ai-api-url">{t('simple.polish.addressLabel')}</label>
               <Input
                 id="ai-api-url"
                 type="url"
@@ -268,23 +282,8 @@ export function PolishTab({ warning, onClearWarning }: {
               />
             </div>
           )}
-
-          <div className="simple-field">
-            <label htmlFor="ai-model" className="simple-field-label">
-              {t('simple.polish.modelLabel')}
-            </label>
-            <Input
-              id="ai-model"
-              value={draft.model}
-              placeholder={t('simple.polish.modelPlaceholder')}
-              onChange={(e) => {
-                setDraft((prev) => ({ ...prev, model: e.target.value }))
-                setTestState({ kind: 'idle' })
-              }}
-              onBlur={() => { void flushDraft() }}
-              onKeyDown={(e) => { if (e.key === 'Enter') void flushDraft() }}
-            />
-          </div>
+          {/* A custom provider has no default model, so there it is not a rare option. */}
+          {providerInfo.urlEditable && modelField}
 
           <ApiKeyRow
             id="ai-api-key"
@@ -299,60 +298,26 @@ export function PolishTab({ warning, onClearWarning }: {
               setSecretError('')
             }}
             onSave={() => { void handleSaveKey() }}
-            onReplace={() => {
-              setReplacingKey(true)
-              setKeyInput('')
-              setSecretError('')
-            }}
+            onReplace={() => startReplacing(true)}
             onRemove={() => { void handleRemoveKey() }}
-            onCancel={() => {
-              setReplacingKey(false)
-              setKeyInput('')
-              setSecretError('')
-            }}
+            onCancel={() => startReplacing(false)}
           />
 
-          <div className="simple-test-row">
-            <div className="min-w-0 flex-1 text-sm" aria-live="polite">
-              {testState.kind === 'testing' && (
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                  {t('simple.polish.testing')}
-                </span>
-              )}
-              {testState.kind === 'ok' && (
-                <span className="inline-flex items-center gap-1.5 text-success-strong">
-                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  {t('simple.polish.testOk')}
-                </span>
-              )}
-              {testState.kind === 'error' && (
-                <span className="inline-flex items-start gap-1.5 text-destructive-strong">
-                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span className="break-words">{testState.message}</span>
-                </span>
-              )}
-              {testState.kind === 'idle' && !keySaved && (
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  {t('simple.polish.testNeedKey')}
-                </span>
-              )}
-            </div>
-
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={testState.kind === 'testing' || !keySaved}
-              onClick={() => { void handleTest() }}
-            >
+          <SettingRow id="ai-connection" title={t('simple.polish.connectionLabel')}>
+            {testState.kind === 'ok' && <Good>{t('simple.polish.testOk')}</Good>}
+            <Button variant="outline" disabled={testState.kind === 'testing' || !keySaved} onClick={() => { void handleTest() }}>
+              {testState.kind === 'testing' && <Loader2 className="simple-spinner" size={14} aria-hidden />}
               {t('simple.polish.test')}
             </Button>
-          </div>
+          </SettingRow>
+          {testState.kind === 'error' && <Message>{testState.message}</Message>}
         </CardGroup>
+        <PolishAdvanced provider={draft.provider} model={draft.model}
+          onKeySaved={() => { onClearWarning(); void checkSavedKey(draft.provider) }}
+          onKeyRemoved={() => { void checkSavedKey(draft.provider) }}>
+          {!providerInfo.urlEditable && modelField}
+        </PolishAdvanced>
       </section>
-      <BackupSection provider={draft.provider} model={draft.model}
-        onKeySaved={() => { onClearWarning(); void checkSavedKey(draft.provider) }}
-        onKeyRemoved={() => { void checkSavedKey(draft.provider) }} />
     </>
   )
 }

@@ -80,7 +80,7 @@ fn shots() {
     let folder = std::env::var("SST_OVERLAY_SHOTS").unwrap();
     let folder = Path::new(&folder);
     std::fs::create_dir_all(folder).unwrap();
-    let mode = Some("Edit selection".into());
+    let mode = Some("Edit selected text".into());
     let listening = Listening { elapsed_sec: 17, show_duration: true, ..Default::default() };
     let card = View::Card {
         hint: "This may already have been inserted.".into(),
@@ -114,7 +114,7 @@ fn shots() {
                 ..listening
             }),
         ),
-        ("thinking", View::Thinking { label: "Revising…".into(), ai: true, mode }),
+        ("thinking", View::Thinking { label: "Editing…".into(), ai: true, mode }),
         ("toast", View::Toast { tone: Tone::Error, text: "Microphone unavailable".into() }),
         ("card", card.clone()),
         ("pressed", card.clone()),

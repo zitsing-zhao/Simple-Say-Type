@@ -16,7 +16,7 @@ pub enum Tone {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Listening {
-    /// Label above the pill, for example "Edit selection". Stays for the whole run.
+    /// Label above the pill, for example "Edit selected text". Stays for the whole run.
     pub mode: Option<String>,
     /// Which microphone is in use. The recorder clears it after 3 s.
     pub mic_hint: Option<String>,
@@ -34,7 +34,7 @@ pub enum View {
     /// The key was accepted; the microphone is not delivering audio yet.
     Waiting { mode: Option<String>, reserve_caption: bool },
     Listening(Listening),
-    /// `label` is shown as is ("Finishing…", "Polishing…", "Revising…").
+    /// `label` is shown as is ("Finishing…", "Polishing…", "Editing…").
     Thinking { label: String, ai: bool, mode: Option<String> },
     Toast { tone: Tone, text: String },
     /// Text that was not, or maybe not, inserted. Has Copy and Close buttons, and the

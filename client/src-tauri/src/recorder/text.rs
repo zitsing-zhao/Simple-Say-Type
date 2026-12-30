@@ -28,7 +28,7 @@ pub(super) struct NativeRules;
 impl TextRules for NativeRules {
     fn selection(&self, ctx: &TextContext) -> Result<TextContext, &'static str> {
         if ctx.selection_truncated || rules::selection_is_unreadable(ctx) {
-            return Err("That selection is too long to edit by voice");
+            return Err("That selection is too long to edit");
         }
         let usable = rules::usable_text_context(ctx).ok_or(SELECT)?;
         if usable.has_objects {

@@ -1,5 +1,8 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { AlertCircle, Check, ChevronDown, ChevronUp } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { invoke } from '@/services/bridge'
 
 /** For screen readers. On screen the tab is the title. */
 export function PageHeading({ children }: { children: ReactNode }) {
@@ -18,20 +21,59 @@ export function CardGroup({ children, divided = false, className }: {
   return <div className={cn('simple-group', divided && 'simple-group-divided', className)}>{children}</div>
 }
 
-export function SettingRow({ id, title, note, children, className }: {
-  id: string
-  title: string
-  note?: ReactNode
+/** Title and control on one line, never with an explanation: docs/DESIGN_GUIDELINE.md, section 5. */
+export function SettingRow({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <div className="simple-row">
+      <p id={id}>{title}</p>
+      <div className="simple-row-control">{children}</div>
+    </div>
+  )
+}
+
+/** A good result, beside the control it belongs to. */
+export function Good({ children }: { children: ReactNode }) {
+  return <span className="simple-good" role="status"><Check size={14} aria-hidden />{children}</span>
+}
+
+/** What is wrong, or what has to happen next, with the button that does it. */
+export function Message({ children, action, problem = true }: {
   children: ReactNode
-  className?: string
+  action?: ReactNode
+  problem?: boolean
 }) {
   return (
-    <div className={cn('simple-row', className)}>
-      <div className="min-w-0">
-        <p id={id} className="simple-row-title">{title}</p>
-        {note && <p id={`${id}-note`} className="simple-row-note">{note}</p>}
-      </div>
-      <div className="simple-row-control">{children}</div>
+    <div className="simple-message" role={problem ? 'alert' : 'status'}>
+      {problem && <AlertCircle size={16} aria-hidden />}
+      <p>{children}</p>
+      {action}
+    </div>
+  )
+}
+
+export function RestartButton() {
+  return <Button variant="outline" onClick={() => { void invoke('restart_app') }}>Restart now</Button>
+}
+
+/** No scroll bar says that there is more below, so whatever opens has to come into view. */
+export function reveal(element: HTMLElement | null) {
+  element?.scrollIntoView({ block: 'nearest' })
+}
+
+/** Rarely needed options. `note` is for one that costs money or is not working. */
+export function Advanced({ note, children }: { note?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const group = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (open) reveal(group.current) }, [open])
+  const Chevron = open ? ChevronUp : ChevronDown
+  return (
+    <div ref={group} className="simple-group simple-group-divided">
+      <button type="button" className="simple-advanced" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span>Advanced</span>
+        {!open && note && <span className="simple-muted">{note}</span>}
+        <Chevron size={14} aria-hidden />
+      </button>
+      {open && children}
     </div>
   )
 }

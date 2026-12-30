@@ -1402,6 +1402,8 @@ pub fn restart_app(app: tauri::AppHandle) {
     // 这次退出的意图是"重启回同一个版本"，不是更新。若让退出兜底安装跑起来，
     // 重启拉起来的会是正在被安装程序覆盖的 exe。
     crate::commands::system::suppress_exit_install();
+    // The new process gets the same arguments. With --minimized it would stay in the tray.
+    std::env::set_var("SST_SHOW_SETTINGS", "1");
     app.restart();
 }
 

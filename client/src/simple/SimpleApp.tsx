@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { Minus, X } from 'lucide-react'
-import { open as openExternal } from '@tauri-apps/plugin-shell'
 import { buildMicOptions } from '@/features/settings/utils'
 import { useT } from '@/i18n/useT'
 import { listMicrophones, normalizeSelectedMicId } from '@/services/audio'
@@ -12,7 +11,7 @@ import { initAiEnabled } from '@/stores/aiEnabled'
 import { applyTheme } from '@/themes'
 import { DictationTab } from './DictationTab'
 import { DictionaryTab } from './DictionaryTab'
-import { GeneralTab, SOURCE_URL, UPSTREAM_URL } from './GeneralTab'
+import { GeneralTab } from './GeneralTab'
 import { QUOTA_WARNING } from '@/services/transcription/quotaFallback'
 import { NATIVE_MIC_KEY } from './nativeMode'
 import { PolishTab, type AiAccessWarning } from './PolishTab'
@@ -136,6 +135,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
     tabButtonRefs.current[nextTab]?.focus()
   }
 
+  const micLabel = mics.find((device) => device.deviceId === mic)?.label ?? ''
   const micOptions = buildMicOptions(mics, mic, {
     systemDefault: t('mic.systemDefault'),
     systemDefaultWith: (device) => t('mic.systemDefaultWith', { device }),
@@ -222,6 +222,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
             dictateKey={dictateKey}
             editKey={editKey}
             mic={mic}
+            micLabel={micLabel}
             micOptions={micOptions}
             onChangeKey={(setting, value) => { void changeKey(setting, value) }}
             onChangeMic={(value) => { void changeMic(value) }}
@@ -232,32 +233,12 @@ export default function SimpleApp({ native }: { native: boolean }) {
         {activeTab === 'general' && (
           <GeneralTab
             mic={mic}
-            micLabel={mics.find((device) => device.deviceId === mic)?.label ?? ''}
+            micLabel={micLabel}
             autoStart={autoStart}
-            isDark={isDark}
             onToggleAutoStart={() => { void toggleAutoStart() }}
           />
         )}
       </main>
-
-      <footer className="simple-footer">
-        <span>v{__APP_VERSION__}</span>
-        <span className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => { void openExternal(UPSTREAM_URL) }}
-          >
-            {t('simple.basedOn')}
-          </button>
-          <span aria-hidden>·</span>
-          <button
-            type="button"
-            onClick={() => { void openExternal(SOURCE_URL) }}
-          >
-            {t('simple.source')}
-          </button>
-        </span>
-      </footer>
     </div>
   )
 }

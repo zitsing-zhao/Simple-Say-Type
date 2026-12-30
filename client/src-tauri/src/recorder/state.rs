@@ -178,7 +178,7 @@ impl Levels {
 
 impl State {
     fn mode(&self) -> Option<String> {
-        self.edit.then(|| "Edit selection".into())
+        self.edit.then(|| "Edit selected text".into())
     }
     fn waiting(&self) -> Action {
         Action::Show(View::Waiting {
@@ -468,7 +468,7 @@ impl State {
                 self.next = Some(now + if self.edit { 46000 } else { 3000 });
                 return vec![Action::Show(View::Thinking {
                     label: if self.edit {
-                        "Revising…"
+                        "Editing…"
                     } else {
                         "Polishing…"
                     }

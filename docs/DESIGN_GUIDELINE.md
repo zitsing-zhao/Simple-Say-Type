@@ -153,8 +153,8 @@ Easing is `cubic-bezier(.2, 0, 0, 1)`. Animate opacity and position only. No bou
 
 | Tab | Always visible | Under Advanced |
 |---|---|---|
-| Dictation | Status block. Shortcuts: Dictate, Edit selected text. Speech: Microphone, Recognize speech | Native capture |
-| Polish | Style, with one sentence on what the chosen style does. AI provider: Provider, API key, Connection. The API address, if the provider needs one | Model, paid backup |
+| Dictation | Status block. Shortcuts: Dictate, Edit selected text. Speech: Microphone, Recognize speech, and the key while Qwen is used | Native capture |
+| Polish | Style, with one sentence on what the chosen style does. AI provider: Provider, API key, Connection. The API address and the model, if the provider is Custom | Model, paid backup |
 | Vocabulary | Number of terms, Add term, the list | Nothing |
 | General | Start with Windows. About: version, SayIt, source code | Low-memory mode, unload speech model |
 
@@ -385,14 +385,7 @@ Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for ed
 
 **Step 1: colors, type, shape, mark.** Done after alpha.7: green look, Palatino Linotype, tinted cards with indented labels, always dark bar in both versions, no scroll bar, one mark, no page titles, and the name Vocabulary.
 
-**Step 2: layout and words**
-
-- Nearly every row has a small gray note. Take each one out using the table in section 5. Some of them report problems today, such as "On, but not used: it needs Low-memory mode". Those become problem messages first, so that nothing goes silent.
-- Three tabs are taller than the 520 px they have: Dictation 680, Polish 564 with the backup closed, General 583.
-- The shortcuts are shown twice on Dictation, and the source links twice on General.
-- Qwen's explanation takes four lines even while it is off.
-- "Local speech: Ready" does not change when Qwen is used.
-- One feature has four names (Edit selection, Revise, Voice edits, Edit by voice). The tray says "AI cleanup" and the window says "Polish".
+**Step 2: layout and words.** Done in alpha.8: no gray notes, a message with its button wherever something does not work or needs a restart, Advanced, one name per feature, and every tab fits the default window. Two parts of step 4 came with it, because the new layout needs them: Qwen takes its two steps, and Remove is inside the editor.
 
 **Step 3: floating bar**
 
@@ -401,8 +394,7 @@ Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for ed
 
 **Step 4: behavior**
 
-- Deleting a term happens at once with no way back. The bin beside each term goes away; Remove moves into the editor.
-- Turning on Qwen takes effect at once, without the two steps. The paid backup already has them, more or less.
+- Removing a term still has no Undo, and removing a key does not ask first.
 - First run as in section 5.
 
 **Step 5: safety net**

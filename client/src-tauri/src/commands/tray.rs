@@ -77,7 +77,7 @@ fn tray_labels(storage: &Storage) -> TrayLabels {
     if zh {
         TrayLabels { open: "打开 Simple Say Type", ai_on: "AI 整理（已开启）", ai_off: "AI 整理（已关闭）", quit }
     } else {
-        TrayLabels { open: "Open Simple Say Type", ai_on: "AI cleanup (on)", ai_off: "AI cleanup (off)", quit }
+        TrayLabels { open: "Open Simple Say Type", ai_on: "Polish (on)", ai_off: "Polish (off)", quit }
     }
 }
 

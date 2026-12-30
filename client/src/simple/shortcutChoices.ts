@@ -28,5 +28,5 @@ export function choicesExcept(otherKey: string, current: string, native = false)
   const list = SHORTCUT_CHOICES.filter(({ value }) => (native ? value !== otherKey : !clash(value, otherKey)))
   return list.some((choice) => choice.value === current) || !current
     ? [...list]
-    : [{ value: current, label: current }, ...list]
+    : [SHORTCUT_CHOICES.find((choice) => choice.value === current) ?? { value: current, label: current }, ...list]
 }
