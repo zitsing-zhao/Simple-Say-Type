@@ -3,6 +3,15 @@ import { modeMessage, type RuntimeStatus } from './nativeMode'
 
 /** Read by the native recorder at every recording. Off until the user turns it on. */
 export const CLOUD_SPEECH_KEY = 'cloudSpeech.enabled'
+export const SPEECH_MODEL_KEY = 'cloudSpeech.model'
+export const QWEN_MODELS = [
+  { value: 'qwen-3.1', label: 'Qwen 3.1 Message' },
+  { value: 'qwen-4', label: 'Qwen 4 Streaming' },
+] as const
+
+export function speechModel(value: unknown) {
+  return QWEN_MODELS.find((option) => option.value === value)?.value ?? QWEN_MODELS[0].value
+}
 
 /** Why the last recording was recognized on this PC after all. */
 export type CloudSpeechProblem = 'key' | 'account' | 'network' | 'service' | 'slow'

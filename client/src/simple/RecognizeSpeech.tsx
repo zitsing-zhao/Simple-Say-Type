@@ -5,7 +5,10 @@ import { useT } from '@/i18n/useT'
 import { deleteApiKey, hasApiKey, saveApiKey, SPEECH_KEY_ID } from '@/services/secrets'
 import { getSetting, setSetting } from '@/services/store'
 import { ApiKeyRow } from './ApiKeyRow'
-import { CLOUD_SPEECH_KEY, qwenMessage, readCloudSpeechProblem, type CloudSpeechProblem } from './cloudSpeech'
+import {
+  CLOUD_SPEECH_KEY, QWEN_MODELS, SPEECH_MODEL_KEY, qwenMessage, readCloudSpeechProblem, speechModel,
+  type CloudSpeechProblem,
+} from './cloudSpeech'
 import type { LowMemoryMode } from './nativeMode'
 import { Message, RestartButton, reveal, SettingRow, SettingSelect } from './SettingPrimitives'
 
@@ -15,6 +18,7 @@ const OPTIONS = [{ value: 'pc', label: 'On this PC' }, { value: 'qwen', label: '
 export function RecognizeSpeech({ native, mode }: { native: boolean; mode: LowMemoryMode }) {
   const t = useT()
   const [enabled, setEnabled] = useState<boolean | null>(null)
+  const [model, setModel] = useState<ReturnType<typeof speechModel> | null>(null)
   const [problem, setProblem] = useState<CloudSpeechProblem | null>(null)
   const [settingUp, setSettingUp] = useState(false)
   const [keySaved, setKeySaved] = useState<boolean | null>(null)
@@ -31,6 +35,8 @@ export function RecognizeSpeech({ native, mode }: { native: boolean; mode: LowMe
   useEffect(() => {
     void getSetting<unknown>(CLOUD_SPEECH_KEY, false).then((on) => setEnabled(on === true))
       .catch(() => setError('Couldn’t read this setting.'))
+    void getSetting<unknown>(SPEECH_MODEL_KEY).then((saved) => setModel(speechModel(saved)))
+      .catch(() => setError('Couldn’t read the Qwen model.'))
     void hasApiKey(SPEECH_KEY_ID).then(setKeySaved, () => setKeySaved(false))
     refresh()
     window.addEventListener('focus', refresh)
@@ -60,6 +66,17 @@ export function RecognizeSpeech({ native, mode }: { native: boolean; mode: LowMe
       editKey('', false)
     } catch {
       setError('Couldn’t apply this setting. Try again.')
+    }
+  }
+
+  const changeModel = async (value: string) => {
+    const next = speechModel(value)
+    setError('')
+    try {
+      await setSetting(SPEECH_MODEL_KEY, next)
+      setModel(next)
+    } catch {
+      setError('Couldn’t save the Qwen model. Try again.')
     }
   }
 
@@ -130,6 +147,12 @@ export function RecognizeSpeech({ native, mode }: { native: boolean; mode: LowMe
             onChange={(value) => { if (value === 'qwen') setSettingUp(true); else void turn(false) }} />
         )}
       </SettingRow>
+      {(enabled || settingUp) && model && (
+        <SettingRow id="qwen-model" title="Speech model">
+          <SettingSelect value={model} options={QWEN_MODELS} labelledBy="qwen-model"
+            onChange={(value) => { void changeModel(value) }} />
+        </SettingRow>
+      )}
       {error && <Message>{error}</Message>}
       {message && (
         <Message problem={message.fix !== 'restart'} action={message.fix && fix[message.fix]}>
@@ -143,7 +166,8 @@ export function RecognizeSpeech({ native, mode }: { native: boolean; mode: LowMe
             text. It may keep them for a time. It is a paid service.
           </p>
           <p>
-            Unless the style is Raw, Qwen also removes fillers and repeats. If it fails or is slow, your speech is
+            Qwen 4 costs more than 3.1. In Light and Smart, Qwen removes fillers and repeats from dictation.
+            If it fails or is slow, your speech is
             recognized on this PC.
           </p>
           {!native && <p>Qwen needs low-memory mode (experimental). It is turned on too, and the app has to restart.</p>}

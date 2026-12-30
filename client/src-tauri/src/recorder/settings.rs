@@ -74,6 +74,7 @@ impl Engine {
 
 pub(super) struct Settings {
     pub engine: Engine,
+    pub qwen_model: &'static str,
     pub mic: Option<String>,
     pub captions: bool,
     pub protect: bool,
@@ -101,6 +102,11 @@ impl Settings {
             .clamp(0., 300.);
         Ok(Self {
             engine: Engine::read(db),
+            // Existing profiles have no model preference. Only an explicit opt-in selects 4.
+            qwen_model: match db.get("cloudSpeech.model", None).as_str() {
+                Some("qwen-4") => "qwen-audio-4-asr-streaming",
+                _ => "qwen-audio-3.1-asr-flash-message",
+            },
             mic: microphone(db).map_err(|_| "Select a microphone in Settings")?,
             captions: flag(db, "streamingDisplayEnabled", true),
             protect: flag(db, "protectClipboard", true),

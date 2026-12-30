@@ -1,4 +1,4 @@
-//! Optional speech recognition by Qwen (its "Message" model at QwenCloud, Singapore). Audio leaves
+//! Optional speech recognition by Qwen 3.1 Message or 4 Streaming at QwenCloud, Singapore. Audio leaves
 //! while the user speaks, so little is left to do after the stop. A copy stays in memory until the
 //! text is there: whatever goes wrong here, the caller recognises that copy on this PC.
 //! Measurements: benchmarks/cloud/README.md.
@@ -31,7 +31,6 @@ use tokio_tungstenite::{
 
 /// The only address the saved key is ever sent to.
 pub(crate) const URL: &str = "wss://ap-southeast-1.maas.qwencloudapi.com/api-ws/v1/inference";
-const MODEL: &str = "qwen-audio-3.1-asr-flash-message";
 const SCOPE: &str = "recorder/cloud";
 /// 100 ms, the size the service was measured with.
 const FRAME: usize = 1600;
@@ -108,7 +107,7 @@ fn run_task(id: &str, s: &Settings, clean: bool) -> Value {
         "header": { "action": "run-task", "task_id": id, "streaming": "duplex" },
         "payload": {
             "task_group": "audio", "task": "asr", "function": "recognition",
-            "model": MODEL, "parameters": p, "input": {},
+            "model": s.qwen_model, "parameters": p, "input": {},
         }
     })
 }
@@ -474,6 +473,24 @@ mod tests {
         assert_eq!(cloud.audio.copy.lock().unwrap().len(), 8000);
         drop(cloud);
         (result, captions.iter().collect(), failure.recv().is_ok())
+    }
+
+    #[test]
+    fn model_choice_applies_to_the_next_dictation_and_edit() {
+        let db = Storage::new(":memory:".into()).unwrap();
+        let task = |edit| run_task("test", &Settings::read(&db, edit).unwrap(), !edit);
+        let original = task(false);
+        db.set("cloudSpeech.model", &"qwen-4".into()).unwrap();
+        for edit in [false, true] {
+            let payload = &task(edit)["payload"];
+            assert_eq!(payload["model"], "qwen-audio-4-asr-streaming");
+            assert_eq!(payload["parameters"]["disfluency_removal_enabled"], !edit);
+        }
+        assert_eq!(original["payload"]["model"], "qwen-audio-3.1-asr-flash-message");
+        for value in ["qwen-3.1", "unknown"] {
+            db.set("cloudSpeech.model", &value.into()).unwrap();
+            assert_eq!(task(false), original);
+        }
     }
 
     #[test]

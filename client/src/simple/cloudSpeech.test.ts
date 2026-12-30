@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULTS } from '@/services/defaults'
-import { CLOUD_SPEECH_KEY, qwenMessage } from './cloudSpeech'
+import { CLOUD_SPEECH_KEY, SPEECH_MODEL_KEY, qwenMessage, speechModel } from './cloudSpeech'
 
 describe('cloud speech', () => {
   const status = { mode: 'native', enabled: true, blocked: null } as const
@@ -8,6 +8,14 @@ describe('cloud speech', () => {
 
   it('is off by default', () => {
     expect(DEFAULTS[CLOUD_SPEECH_KEY]).toBe(false)
+  })
+
+  it('keeps 3.1 unless 4 was selected', () => {
+    expect(DEFAULTS[SPEECH_MODEL_KEY]).toBe('qwen-3.1')
+    expect(speechModel(undefined)).toBe('qwen-3.1')
+    expect(speechModel('unknown')).toBe('qwen-3.1')
+    expect(speechModel('qwen-4')).toBe('qwen-4')
+    expect(speechModel('qwen-3.1')).toBe('qwen-3.1')
   })
 
   it('says when it is on but not in use, with what fixes it', () => {

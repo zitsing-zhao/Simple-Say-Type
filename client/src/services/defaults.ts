@@ -26,6 +26,7 @@ export const DEFAULTS: Record<string, unknown> = {
   workMode: 'local', // 可选: 'server' | 'cloud_api' | 'local'
   'runtime.nativeEnabled': false, // Windows only, read by Rust at process startup.
   'cloudSpeech.enabled': false, // Sends the voice to Qwen. Read by the native recorder at each recording.
+  'cloudSpeech.model': 'qwen-3.1',
 
   // ── 快捷键 ──
   // 按住说话。旧单键保持 DOM code；组合键使用物理 code 格式，如 'ControlLeft+MetaLeft' 或 'ControlLeft+KeyK'。
