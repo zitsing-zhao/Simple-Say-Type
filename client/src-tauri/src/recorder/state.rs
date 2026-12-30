@@ -1,9 +1,19 @@
 //! Single-writer reducer. All times are milliseconds from the owner's monotonic clock.
 use super::overlay_api::{Listening, RunId, Tone, View};
 
-pub const LOST: &str = "Recording interrupted. Nothing was inserted. Please say it again.";
-pub const UNCONFIRMED: &str =
-    "Check whether the text was inserted. Press Ctrl + C to copy, or Esc to dismiss.";
+// What the bar says. One line, at most about 40 characters.
+pub const LOST: &str = "Recording was interrupted. Say it again.";
+pub const FAILED: &str = "Recording failed. Say it again.";
+pub const NO_SPEECH: &str = "No speech detected";
+const CANCELED: &str = "Canceled";
+const MUTED: &str = "Microphone is muted";
+const TOO_LONG: &str = "This took too long. Say it again.";
+
+// Why the text is on a card.
+/// Nobody knows whether it was inserted.
+pub const UNCONFIRMED: &str = "This app gave no confirmation. Your text is here.";
+const NOT_COPIED: &str = "Not copied. Another app may be using the clipboard.";
+const NOT_SAVED: &str = "Not saved. Try again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -44,7 +54,7 @@ pub enum Report {
         duration: bool,
         sound: bool,
     },
-    Opened(String),
+    Opened,
     Level {
         samples: usize,
         rms: f32,
@@ -112,10 +122,10 @@ pub struct State {
     levels: Levels,
     text: String,
     allow: Option<String>,
-    card_busy: bool,
+    unsure: bool,
+    /// Set while a button of the card works: what to say if that fails.
+    card_busy: Option<&'static str>,
     overlay_failed: bool,
-    /// Kept across runs: the microphone is named only when it differs from the last one.
-    last_mic: String,
 }
 
 #[derive(Default)]
@@ -136,7 +146,7 @@ impl Levels {
             if rms == 0. {
                 if zero + n >= 4800 {
                     self.cancel_at = Some(now + 3000);
-                    screen.warning = Some((Tone::Error, "Microphone is muted".into()));
+                    screen.warning = Some((Tone::Error, MUTED.into()));
                 } else {
                     self.muted_probe = Some(zero + n);
                 }
@@ -150,9 +160,7 @@ impl Levels {
                 self.silent = 0;
                 self.speech = true;
                 self.cancel_at = None;
-                if screen.remaining_sec.is_none() {
-                    screen.warning = None;
-                }
+                screen.warning = None;
             }
         } else {
             self.silent += n;
@@ -178,7 +186,7 @@ impl Levels {
 
 impl State {
     fn mode(&self) -> Option<String> {
-        self.edit.then(|| "Edit selected text".into())
+        self.edit.then(|| "Edit".into())
     }
     fn waiting(&self) -> Action {
         Action::Show(View::Waiting {
@@ -193,7 +201,6 @@ impl State {
         *self = Self {
             id: self.id,
             last_toggle: self.last_toggle,
-            last_mic: std::mem::take(&mut self.last_mic),
             ..Default::default()
         };
         vec![
@@ -202,7 +209,7 @@ impl State {
                 Action::Hide
             } else {
                 Action::Show(View::Toast {
-                    tone: if matches!(msg, "Cancelled" | "Copied" | "No speech detected") {
+                    tone: if matches!(msg, CANCELED | NO_SPEECH) {
                         Tone::Info
                     } else {
                         Tone::Error
@@ -212,19 +219,25 @@ impl State {
             },
         ]
     }
-    fn card(&mut self, hint: &str, allow: Option<String>, now: u64) -> Vec<Action> {
+    fn show_card(&self, hint: &'static str, tone: Tone) -> Action {
+        Action::Show(View::Card {
+            title: if self.unsure { "Check whether it was inserted" } else { "Not inserted" },
+            hint,
+            tone,
+            text: self.text.clone(),
+            allow_app: self.allow.clone(),
+        })
+    }
+    fn card(&mut self, hint: &'static str, allow: Option<String>, now: u64) -> Vec<Action> {
         self.phase = Phase::Card;
+        self.unsure = hint == UNCONFIRMED;
         self.allow = allow;
         self.next = Some(now + 10000);
         let mut actions = vec![Action::End, Action::CardKeys];
         if self.overlay_failed {
             actions.push(Action::Rescue(self.text.clone()));
         } else {
-            actions.push(Action::Show(View::Card {
-                hint: hint.into(),
-                text: self.text.clone(),
-                allow_app: self.allow.clone(),
-            }));
+            actions.push(self.show_card(hint, Tone::Info));
         }
         actions
     }
@@ -238,7 +251,6 @@ impl State {
             ptt: press.is_none(),
             last_toggle: self.last_toggle,
             next: Some(now + 18000),
-            last_mic: std::mem::take(&mut self.last_mic),
             ..Default::default()
         };
         self.listening.mode = self.mode();
@@ -266,11 +278,7 @@ impl State {
                 self.next = Some(now + 7000);
                 vec![
                     Action::Stop(!self.quiet, self.ptt),
-                    Action::Show(View::Thinking {
-                        label: "Finishing…".into(),
-                        ai: false,
-                        mode: self.mode(),
-                    }),
+                    Action::Show(View::Thinking { label: "Finishing".into() }),
                 ]
             }
             _ => vec![],
@@ -285,7 +293,7 @@ impl State {
             .is_some_and(|t| now.saturating_sub(t) < 500);
         match k {
             Key::Escape(id) if id == self.id && !matches!(self.phase, Idle | Inserting) => {
-                return self.finish(if idle { "" } else { "Cancelled" })
+                return self.finish(if idle { "" } else { CANCELED })
             }
             Key::Copy(id) if id == self.id => return self.report(Report::Copy, now),
             Key::PttDown if idle && !cooldown => return self.begin(now, None),
@@ -345,27 +353,23 @@ impl State {
         use Report::*;
         match (self.phase, r) {
             (Idle, _) => {}
-            (Card, Copy) if !self.card_busy => {
-                self.card_busy = true;
+            (Card, Copy) if self.card_busy.is_none() => {
+                self.card_busy = Some(NOT_COPIED);
                 return vec![Action::Copy(self.text.clone())];
             }
-            (Card, Allow) if !self.card_busy => {
+            (Card, Allow) if self.card_busy.is_none() => {
                 if let Some(p) = self.allow.clone() {
-                    self.card_busy = true;
+                    self.card_busy = Some(NOT_SAVED);
                     return vec![Action::Allow(p)];
                 }
             }
             (Card, Close) => return self.finish(""),
             (Card, CardDone(ok)) => {
-                self.card_busy = false;
+                let failed = self.card_busy.take().unwrap_or(NOT_COPIED);
                 if ok {
                     return self.finish("");
                 }
-                return vec![Action::Show(View::Card {
-                    hint: "Could not complete the action. Please try again.".into(),
-                    text: self.text.clone(),
-                    allow_app: self.allow.clone(),
-                })];
+                return vec![self.show_card(failed, Tone::Error)];
             }
             (_, OverlayFailed) if !self.overlay_failed => {
                 self.overlay_failed = true;
@@ -403,11 +407,7 @@ impl State {
                 }
                 return vec![Action::Open];
             }
-            (Opening, Opened(mic)) => {
-                if mic != self.last_mic {
-                    self.listening.mic_hint = Some(mic.clone());
-                    self.last_mic = mic;
-                }
+            (Opening, Opened) => {
                 self.phase = Waiting;
                 self.next = Some(now + 1500);
                 if self.pending_stop {
@@ -467,19 +467,12 @@ impl State {
             (Processing, Polishing) => {
                 self.next = Some(now + if self.edit { 46000 } else { 3000 });
                 return vec![Action::Show(View::Thinking {
-                    label: if self.edit {
-                        "Editing…"
-                    } else {
-                        "Polishing…"
-                    }
-                    .into(),
-                    ai: true,
-                    mode: self.mode(),
+                    label: if self.edit { "Editing" } else { "Polishing" }.into(),
                 })];
             }
             (Processing, Final(text)) => {
                 if text.trim().is_empty() {
-                    return self.finish("No speech detected");
+                    return self.finish(NO_SPEECH);
                 }
                 self.text = text;
                 self.phase = Checking;
@@ -507,20 +500,14 @@ pub fn step(s: &mut State, event: Event, now: u64) -> Vec<Action> {
             Phase::Waiting => s.listen(now),
             Phase::Listening => {
                 if s.levels.cancel_at.is_some_and(|t| now >= t) {
-                    return s.finish("Microphone is muted");
+                    return s.finish(MUTED);
                 }
                 let sec = (now - s.started) / 1000;
                 if sec >= 300 {
                     return s.stop(now);
                 }
-                if sec >= 3 {
-                    s.listening.mic_hint = None;
-                }
                 s.listening.elapsed_sec = sec as u32;
                 s.listening.remaining_sec = (sec >= 240).then_some((300 - sec) as u32);
-                if sec >= 240 {
-                    s.listening.warning = Some((Tone::Warn, "Max 5 min".into()));
-                }
                 let next = s.started + (sec + 1) * 1000;
                 s.next = Some(next.min(s.levels.cancel_at.unwrap_or(next)));
                 vec![s.listening()]
@@ -530,7 +517,7 @@ pub fn step(s: &mut State, event: Event, now: u64) -> Vec<Action> {
                 vec![Action::CardKeys]
             }
             Phase::Checking | Phase::Inserting => s.card(UNCONFIRMED, None, now),
-            _ => s.finish("Recording timed out. Please try again."),
+            _ => s.finish(TOO_LONG),
         },
         _ => vec![],
     }
@@ -585,7 +572,7 @@ mod tests {
         assert_eq!(s.phase, Phase::Idle);
         let mut s = start();
         step(&mut s, Event::Key(up(300)), 300);
-        assert!(report(&mut s, Report::Opened("mic".into())).contains(&Action::Stop(true, false)));
+        assert!(report(&mut s, Report::Opened).contains(&Action::Stop(true, false)));
         assert!(report(&mut s, Report::Drained(7999)).contains(&Action::End));
         let mut s = start();
         step(&mut s, Event::Key(Key::Interrupted(1000)), 1000);
@@ -658,7 +645,7 @@ mod tests {
         }
         assert!(s.edit && !s.pending_stop);
         report(&mut s, options(true));
-        report(&mut s, Report::Opened("mic".into()));
+        report(&mut s, Report::Opened);
         step(&mut s, Event::Key(alt(None)), 3000);
         step(&mut s, Event::Key(Key::Interrupted(60)), 3060);
         let stop = step(&mut s, Event::Key(space(None)), 3060);
@@ -678,7 +665,7 @@ mod tests {
         for before in 0..=7 {
             let mut s = start();
             for event in [
-                Event::Report(1, Report::Opened(String::new())),
+                Event::Report(1, Report::Opened),
                 Event::Report(1, pcm()),
                 Event::Key(up(600)),
                 Event::Report(1, Report::Drained(8000)),
@@ -707,7 +694,7 @@ mod tests {
             for late in [
                 Report::Lost,
                 Report::Checked,
-                Report::Opened(String::new()),
+                Report::Opened,
                 Report::Inserted,
             ] {
                 assert!(step(&mut s, Event::Report(1, late), 1400).is_empty());
@@ -749,15 +736,18 @@ mod tests {
     }
 
     #[test]
-    fn a_microphone_is_named_only_when_it_changes() {
-        let mut s = State::default();
-        for (now, name, shown) in [(0, "A", true), (2000, "A", false), (4000, "B", true)] {
-            step(&mut s, Event::Key(DOWN), now);
-            report(&mut s, Report::Opened(name.into()));
-            assert_eq!(s.listening.mic_hint.is_some(), shown);
-            let id = s.id;
-            step(&mut s, Event::Key(Key::Escape(id)), now + 100);
+    fn a_button_that_fails_says_so_and_works_again() {
+        let mut s = State { phase: Phase::Checking, id: 5, text: "text".into(), ..Default::default() };
+        report(&mut s, Report::Held(UNCONFIRMED, Some("editor".into())));
+        for (press, failed) in [(Report::Copy, NOT_COPIED), (Report::Allow, NOT_SAVED)] {
+            report(&mut s, press);
+            assert!(matches!(
+                report(&mut s, Report::CardDone(false))[..],
+                [Action::Show(View::Card { hint, title: "Check whether it was inserted", tone: Tone::Error, .. })]
+                    if hint == failed
+            ));
         }
+        assert!(report(&mut s, Report::Copy).contains(&Action::Copy("text".into())));
     }
 
     #[derive(Default)]
@@ -775,7 +765,7 @@ mod tests {
         for first_pcm in [true, false] {
             let mut s = start();
             report(&mut s, options(true));
-            report(&mut s, Report::Opened("mic".into()));
+            report(&mut s, Report::Opened);
             let ready = if first_pcm {
                 report(&mut s, pcm())
             } else {

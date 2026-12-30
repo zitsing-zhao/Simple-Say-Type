@@ -130,7 +130,7 @@ The shape says what a thing is: round ends can be pressed, 10 px corners hold a 
 | Hover, press | 100 ms |
 | Switch, style choice | 150 ms |
 | Advanced opening | 200 ms |
-| Floating bar appearing / leaving | 120 / 100 ms, fading only |
+| Floating bar appearing, changing and leaving | At once |
 | Changing tabs | None |
 
 Easing is `cubic-bezier(.2, 0, 0, 1)`. Animate opacity and position only. No bouncing, and nothing that repeats except the wave and the working ring. Text insertion **must not** wait for an animation. When Windows animation effects are off, things appear and disappear at once, and the working ring stands still.
@@ -153,7 +153,7 @@ Easing is `cubic-bezier(.2, 0, 0, 1)`. Animate opacity and position only. No bou
 
 | Tab | Always visible | Under Advanced |
 |---|---|---|
-| Dictation | Status block. Shortcuts: Dictate, Edit selected text. Speech: Microphone, Recognize speech, and the key while Qwen is used | Native capture |
+| Dictation | Status block. Shortcuts: Dictate, Edit selected text. Speech: Microphone, Recognize speech, and the key while Qwen is used | Native capture, only while low-memory mode is off: that mode always captures natively |
 | Polish | Style, with one sentence on what the chosen style does. AI provider: Provider, API key, Connection. The API address and the model, if the provider is Custom | Model, paid backup |
 | Vocabulary | Number of terms, Add term, the list | Nothing |
 | General | Start with Windows. About: version, SayIt, source code | Low-memory mode, unload speech model |
@@ -239,7 +239,7 @@ This is the most used part of the app. It is 36 px high and stays where it is to
 
 | State | Shows | Leaves |
 |---|---|---|
-| Starting | Gray ring, flat wave, 0:00. After 400 ms: "Starting microphone" | When sound arrives |
+| Starting | Gray ring, flat wave, 0:00. After 400 ms: ring and "Starting microphone" | When sound arrives |
 | Listening | Red dot, moving wave, time | When the user stops |
 | Editing selected text | The same, with "Edit" after the dot | When the user stops |
 | Needs attention | Red dot, wave, and the hint in amber | When it is solved |
@@ -260,11 +260,11 @@ This is the most used part of the app. It is 36 px high and stays where it is to
 - It never takes focus. Clicks pass through it, except on the result card.
 - No logo, no tips, no praise, no announcements.
 
-**Captions.** Shown above the bar with an 8 px gap, 440 px wide, 14/24 text, at most three lines. New words appear at the end and older lines move up. Words already shown should change as little as possible. No colored edge.
+**Captions.** Shown above the bar with an 8 px gap, 440 px wide, 14/24 text, at most three lines. The box appears with the first words. New words appear at the end and older lines move up. Words already shown should change as little as possible. No colored edge.
 
-**Result card.** Shown only when text could not be inserted, or when that is uncertain. The title says which: "Not inserted" or "Check whether it was inserted". One line says why. Then the text, then Close and **Copy**. It stays until closed. Copy always copies everything, even if the card shows only the beginning.
+**Result card.** Shown only when text could not be inserted, or when that is uncertain. The title says which: "Not inserted" or "Check whether it was inserted". One line says why. Then the text, then Close and **Copy**. If the app gave no confirmation, "Inserted, don’t show again" stands at the left. It stays until closed or copied. Copy always copies everything, even if the card shows only the beginning. If a button fails, the line under the title says so in red.
 
-**Drawing it twice.** The bar exists in the web overlay (`client/src/overlay/`) and the native one (`client/src-tauri/src/overlay_native/`). Both **must** look the same. The native one can draw filled shapes, straight lines and text, so stay with those: no blur, no images. The working ring needs one new drawing function there.
+**Drawing it twice.** The bar exists in the web overlay (`client/src/overlay/`) and the native one (`client/src-tauri/src/overlay_native/`). Both **must** look the same. The native one can draw filled shapes, lines, circles, quarter circles and text, so stay with those: no blur, no images. To compare them, export the native pictures with the ignored test `overlay_native::evidence::shots` (`SST_OVERLAY_SHOTS=<folder>`).
 
 ## 8. Words
 
@@ -302,8 +302,6 @@ The app speaks like a competent colleague: short, calm, exact. US English, sente
 | Select some text first, then tap or hold the key and speak | Select text first, then speak |
 | Could not complete the action. Please try again. (when Copy fails) | Not copied. Another app may be using the clipboard. |
 | Groq rejected the last request. Check that its API key is still valid. | Groq did not accept the API key. Dictation still works, without polish. |
-
-Some messages in `recorder/state.rs` are also compared in code ("Cancelled", "Copied", "No speech detected"). Change both places together.
 
 ## 9. Privacy and money
 
@@ -387,10 +385,7 @@ Measured in 0.4.0-alpha.5. Alpha.7 adds `Right Alt + Space` and uses Qwen for ed
 
 **Step 2: layout and words.** Done in alpha.8: no gray notes, a message with its button wherever something does not work or needs a restart, Advanced, one name per feature, and every tab fits the default window. Two parts of step 4 came with it, because the new layout needs them: Qwen takes its two steps, and Remove is inside the editor.
 
-**Step 3: floating bar**
-
-- One line at 14 px instead of labels stacked above it, the working ring, and new display times. Today messages in low-memory mode all stay for 3 seconds.
-- The result card gets its title, reason and buttons as in the reference page.
+**Step 3: floating bar.** Done in alpha.9, in both versions: one line at 14 px, "Edit" inside the bar, the working ring, minutes and seconds, new display times and words, captions without an empty box, and the result card with its title, reason and buttons. The bar no longer names the microphone. Alpha.9 also keeps every tab ready, so a switch never shows a default before the saved choice.
 
 **Step 4: behavior**
 

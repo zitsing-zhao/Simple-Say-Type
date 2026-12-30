@@ -51,8 +51,8 @@ export function PolishTab({ warning, onClearWarning }: {
   onClearWarning: () => void
 }) {
   const t = useT()
-  const [style, setStyle] = useState<PolishStyle>(DEFAULT_POLISH_STYLE)
-  const [styleLoaded, setStyleLoaded] = useState(false)
+  /** null until read: a default would light up as if it were the user's choice. */
+  const [style, setStyle] = useState<PolishStyle | null>(null)
 
   const [draft, setDraft] = useState<ProviderDraft>(() => switchProviderDraft(AI_PROVIDER_LIST[0].id))
   const [keySaved, setKeySaved] = useState<boolean | null>(null)
@@ -87,7 +87,6 @@ export function PolishTab({ warning, onClearWarning }: {
     ]).then(([storedStyle, storedProvider, storedUrl, storedModel]) => {
       if (!active) return
       setStyle(normalizeStyle(storedStyle))
-      setStyleLoaded(true)
       const resolved = resolveProviderDraft({
         provider: storedProvider,
         apiUrl: storedUrl,
@@ -192,7 +191,7 @@ export function PolishTab({ warning, onClearWarning }: {
     }
   }
 
-  const styleText = {
+  const styleText = style && {
     raw: t('simple.polish.descRaw'),
     light: t('simple.polish.descLight'),
     smart: t('simple.polish.descSmart'),
@@ -244,7 +243,7 @@ export function PolishTab({ warning, onClearWarning }: {
             ['smart', t('simple.polish.styleSmart')],
           ] as const).map(([value, label]) => (
             <label key={value} className="simple-choice">
-              <input type="radio" name="polish-style" checked={style === value} disabled={!styleLoaded}
+              <input type="radio" name="polish-style" checked={style === value} disabled={style === null}
                 onChange={() => { void handleStyleChange(value) }} />
               <span>{label}</span>
             </label>
@@ -252,7 +251,7 @@ export function PolishTab({ warning, onClearWarning }: {
         </div>
         <CardGroup className="simple-style-text">
           <p id="polish-style-text" aria-live="polite">{styleText}</p>
-          {style !== 'raw' && keySaved === false && <p>{t('simple.polish.noKeyNote')}</p>}
+          {style && style !== 'raw' && keySaved === false && <p>{t('simple.polish.noKeyNote')}</p>}
         </CardGroup>
       </section>
 

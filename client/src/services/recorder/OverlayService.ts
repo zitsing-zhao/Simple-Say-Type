@@ -10,7 +10,6 @@ import {
   type CustomWaveColors,
 } from '@/lib/overlayWaveColors'
 import {
-  formatRecordingLimit,
   OVERLAY_WIDTH_PRESETS,
   type OverlayCommonPayload,
   type OverlayWaveTheme,
@@ -71,6 +70,12 @@ interface MicSourceHint {
 
 const MIC_SOURCE_HINT_DURATION_MS = 3000
 
+/** Same as the native bar. One line of up to about 40 characters fits; what is not drawn lets clicks through. */
+const OVERLAY_WINDOW_WIDTH = 480
+/** How long the bar stays: words without an icon, and problems. Same as `show()` in recorder/mod.rs. */
+const INFO_VISIBLE_MS = 1500
+const PROBLEM_VISIBLE_MS = 5000
+
 function normalizeWidthPreset(value: unknown): OverlayWidthPreset {
   if (value === 'short' || value === 'medium' || value === 'long') return value
   return 'long'
@@ -85,9 +90,6 @@ export class OverlayService {
   private lastFrameAt = 0
   private tickerId: ReturnType<typeof setInterval> | null = null
   private fallbackHideId: ReturnType<typeof setTimeout> | null = null
-  /** Persistent warning text — included in every overlay update until cleared */
-  private activeWarning = ''
-  private timeoutWarningHideId: ReturnType<typeof setTimeout> | null = null
   /** 流式实时识别文本 — 录音期间随中间结果更新，会被并入每次 listening 更新一起下发 */
   private streamingText = ''
   /** 本次录音是否开启流式实时显示：为真则从录音一开始就显示气泡（占位），中途不再缩放窗口 */
@@ -187,7 +189,7 @@ export class OverlayService {
       theme: this.theme,
       customWave: this.customWave,
       showDuration: this.showDuration,
-      baseWidth: cfg.windowWidth,
+      baseWidth: OVERLAY_WINDOW_WIDTH,
       barCount: cfg.barCount,
       // 每次都带上：悬浮窗可能在语言切换之后才第一次创建，没有"只发一次"的时机。
       locale: getLocale(),
@@ -269,7 +271,6 @@ export class OverlayService {
     return {
       state: 'listening',
       elapsedSec: clampSec(this.getElapsedSec()),
-      ...(this.activeWarning ? { warning: this.activeWarning } : {}),
       ...(this.streamingActive ? { streaming: true } : {}),
       ...(this.streamingText ? { streamingText: this.streamingText } : {}),
       ...this.getMicSourceHintPayload(),
@@ -410,30 +411,8 @@ export class OverlayService {
     })
   }
 
-  /**
-   * 即将到达单次上限的提示。**一闪即走**，之后由计时区的倒计时持续告知剩余时间。
-   *
-   * 以前这条是常驻到录音结束的，加上 Overlay 里"有警告就不显示计时"的条件，
-   * 导致最后一整分钟只剩一句「单次记录最长300s」，既不知道已录多久、也不知道还剩多久。
-   */
-  showTimeoutWarning() {
-    const text = t('overlay.warnMaxDuration', { limit: formatRecordingLimit() })
-    this.activeWarning = text
-    void bridge.updateOverlay(this.listeningPayload({ warning: text, warningTone: 'warn' }))
-
-    if (this.timeoutWarningHideId) clearTimeout(this.timeoutWarningHideId)
-    this.timeoutWarningHideId = setTimeout(() => {
-      this.timeoutWarningHideId = null
-      // 期间若被更高优先级的警告（如麦克风被静音）取代，就不要抢回来
-      if (this.activeWarning !== text) return
-      this.activeWarning = ''
-      void bridge.updateOverlay(this.listeningPayload({ warning: '', warningTone: 'warn' }))
-    }, 4000)
-  }
-
   /** Show low volume warning on the overlay（有声音但偏低：请靠近麦克风，琥珀色） */
   showLowVolumeWarning() {
-    if (this.activeWarning) return
     void bridge.updateOverlay(this.listeningPayload({
       warning: t('overlay.warnLowVolume'),
       warningTone: 'warn',
@@ -444,7 +423,6 @@ export class OverlayService {
    *  打开的是虚拟声卡时直接说出来：「未检测到声音」会把人引去查麦克风线和静音键，
    *  而真正要做的是换设备。 */
   showNoSignalWarning(options: { virtualMic?: boolean } = {}) {
-    if (this.activeWarning) return
     void bridge.updateOverlay(this.listeningPayload({
       warning: t(options.virtualMic ? 'overlay.warnNoSignalVirtual' : 'overlay.warnNoSignal'),
       warningTone: 'error',
@@ -453,34 +431,15 @@ export class OverlayService {
 
   /** Show "mic is muted" high-alert（系统层面确认被静音：红色高警） */
   showMicMutedAlert() {
-    if (this.activeWarning) return
     void bridge.updateOverlay(this.listeningPayload({
       warning: t('overlay.warnMicMuted'),
       warningTone: 'error',
     }))
   }
 
-  /** Clear transient warnings (low volume etc.) — does NOT clear timeout warning */
+  /** The problem is solved: the bar shows the time again. */
   clearWarning() {
-    if (this.activeWarning) return
     void bridge.updateOverlay(this.listeningPayload({ warning: '', warningTone: 'warn' }))
-  }
-
-  /**
-   * 是否有常驻（sticky）警告正在挡住临时警告的显示/清除。
-   * 排查"低音量提示不消失/不出现"这类问题时很有用：那类症状多半就是被它挡着。
-   */
-  hasStickyWarning() {
-    return !!this.activeWarning
-  }
-
-  /** Reset all warnings including persistent ones (called on recording stop/reset) */
-  resetWarnings() {
-    if (this.timeoutWarningHideId) {
-      clearTimeout(this.timeoutWarningHideId)
-      this.timeoutWarningHideId = null
-    }
-    this.activeWarning = ''
   }
 
   /**
@@ -781,11 +740,11 @@ export class OverlayService {
       state: 'toast',
       // 'no_text' 不说「未检测到有效声音」：声音是收到了，那句话会把用户直接引去查麦克风。
       toastText: t(reason === 'silent' ? 'overlay.toastNoSpeech' : 'overlay.toastNoText'),
-      toastTone: 'warn',
+      toastTone: 'info',
       ...this.getCommonPayload(),
     })
     this.clearFallbackHideTimer()
-    this.fallbackHideId = setTimeout(() => this.hide(), 1500)
+    this.fallbackHideId = setTimeout(() => this.hide(), INFO_VISIBLE_MS)
   }
 
   /**
@@ -803,7 +762,7 @@ export class OverlayService {
       ...this.getCommonPayload(),
     })
     this.clearFallbackHideTimer()
-    this.fallbackHideId = setTimeout(() => this.hide(), 3500)
+    this.fallbackHideId = setTimeout(() => this.hide(), PROBLEM_VISIBLE_MS)
   }
 
   /** 「按住免提键也能说话」的一次性提示（何时显示见 RecorderOrchestrator.holdTipShown）。 */
@@ -833,7 +792,7 @@ export class OverlayService {
       ...this.getCommonPayload(),
     })
     this.clearFallbackHideTimer()
-    this.fallbackHideId = setTimeout(() => this.hide(), 4000)
+    this.fallbackHideId = setTimeout(() => this.hide(), PROBLEM_VISIBLE_MS)
   }
 
   /** 用户主动取消处理后的短提示。 */
@@ -848,7 +807,7 @@ export class OverlayService {
       ...this.getCommonPayload(),
     })
     this.clearFallbackHideTimer()
-    this.fallbackHideId = setTimeout(() => this.hide(), 900)
+    this.fallbackHideId = setTimeout(() => this.hide(), INFO_VISIBLE_MS)
   }
 
   /** 显示错误信息，几秒后自动隐藏 */
@@ -862,7 +821,7 @@ export class OverlayService {
       ...this.getCommonPayload(),
     })
     this.clearFallbackHideTimer()
-    this.fallbackHideId = setTimeout(() => this.hide(), 4000)
+    this.fallbackHideId = setTimeout(() => this.hide(), PROBLEM_VISIBLE_MS)
   }
 
   dispose() {

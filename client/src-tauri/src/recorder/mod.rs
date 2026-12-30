@@ -13,7 +13,7 @@ mod text;
 mod tone;
 
 use crate::{commands::paste, keyboard};
-use overlay_api::{Overlay, OverlayEvent, RunId, View};
+use overlay_api::{Overlay, OverlayEvent, RunId, Tone, View};
 pub use state::Key;
 use state::{step, Action, Event, Report, State};
 use std::{
@@ -102,7 +102,11 @@ fn escape(mode: &str, id: RunId) {
     let _ = keyboard::set_escape_action_mode(mode, id);
 }
 fn show(overlay: &dyn Overlay, id: RunId, v: View) {
-    let timeout = matches!(v, View::Toast { .. }).then(|| Duration::from_secs(3));
+    let timeout = match v {
+        View::Toast { tone: Tone::Info, .. } => Some(Duration::from_millis(1500)),
+        View::Toast { .. } => Some(Duration::from_secs(5)),
+        _ => None,
+    };
     overlay.show(id, v, timeout);
 }
 impl Owner {
@@ -157,7 +161,7 @@ impl Owner {
         let failed = || {
             let _ = self.tx.send(Event::Report(
                 id,
-                Report::Failed("Recording failed. Please try again."),
+                Report::Failed(state::FAILED),
             ));
         };
         match a {

@@ -771,7 +771,6 @@ export class RecorderOrchestrator {
     bridge.onPTTTimeoutWarning(() => {
       if (this.state === 'recording') {
         addRuntimeEvent('warn', 'recorder', 'Recording is approaching the five-minute limit')
-        this.overlayService.showTimeoutWarning()
       }
     })
   }
@@ -1182,7 +1181,6 @@ export class RecorderOrchestrator {
       this.handsFreeAutoStopId = null
     }
     this.overlayService.stopListeningTicker()
-    this.overlayService.resetWarnings()
     this.overlayService.resetStreamingText()
     this.overlayService.setModeLabel('')
     // 安全网：若仍处于我们施加的系统静音中，确保恢复
@@ -2087,7 +2085,6 @@ export class RecorderOrchestrator {
       this.handsFreeAutoStopId = setTimeout(() => {
         if (this.state === 'recording' && this.handsFreeMode) {
           addRuntimeEvent('warn', 'recorder', 'Hands-free recording is approaching the five-minute limit')
-          this.overlayService.showTimeoutWarning()
           // Auto-stop after 1 more minute
           this.handsFreeAutoStopId = setTimeout(() => {
             if (this.state === 'recording' && this.handsFreeMode) {

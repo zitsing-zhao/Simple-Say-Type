@@ -22,24 +22,27 @@ const LONG: &str = "The meeting starts at 10:30. 请确认会议时间和地点�
 
 #[test]
 fn caption_tail_and_card_fit_their_line_limits() {
-    let c = Canvas::new(SIZE { cx: 520, cy: 224 }, 1.).unwrap();
+    let c = Canvas::new(SIZE { cx: 520, cy: 264 }, 1.).unwrap();
     let long = LONG.repeat(12);
-    let caption = c.layout(draw::tail(&long), Font(14., 400), 410., 24., None).unwrap();
-    assert!(caption.height > 72. && caption.width <= 410.);
+    let caption = c.layout(draw::tail(&long), Font(14., 400), 408., 24., None).unwrap();
+    assert!(caption.height > 72. && caption.width <= 408.);
     assert!(draw::tail(&long).ends_with("给我反馈。"));
-    let preview = c.layout(draw::head(&long), Font(14., 400), 458., 24., Some(4)).unwrap();
-    assert!(preview.height <= 96. && preview.width <= 458.);
+    let preview = c.layout(draw::head(&long), Font(14., 400), 464., 24., Some(4)).unwrap();
+    assert!(preview.height <= 96. && preview.width <= 464.);
     for allow_app in [None, Some("Editor".to_owned())] {
         let allow = allow_app.is_some();
         let mut scene = Scene::new();
-        scene.show(1, View::Card { hint: LONG.into(), text: long.clone(), allow_app }, None, Instant::now());
+        let card = View::Card { title: "Not inserted", hint: LONG, tone: Tone::Info, text: long.clone(), allow_app };
+        scene.show(1, card, None, Instant::now());
         draw::render(&c, &scene, 0.).unwrap();
-        let y = c.card_top.get() + 30.;
-        assert!(c.card_top.get() >= 0.);
-        assert!(draw::hit(&c, &scene, 250., y) == allow.then_some(Button::Allow));
-        assert!(draw::hit(&c, &scene, 410., y) == Some(Button::Copy));
-        assert!(draw::hit(&c, &scene, 488., y) == Some(Button::Close));
-        assert!(draw::hit(&c, &scene, 488., 220.).is_none());
+        // The card fills its window, whose lowest 16 px stay empty.
+        assert!(c.pixels()[3] == 0 && c.pixels()[(4 * 520 + 260) * 4 + 3] == 255);
+        assert!(draw::hit(&scene, 100., 216.) == allow.then_some(Button::Allow));
+        assert!(draw::hit(&scene, 398., 216.) == Some(Button::Close));
+        assert!(draw::hit(&scene, 472., 216.) == Some(Button::Copy));
+        for (x, y) in [(300., 216.), (472., 199.), (472., 233.)] {
+            assert!(draw::hit(&scene, x, y).is_none());
+        }
     }
 }
 
@@ -80,52 +83,49 @@ fn shots() {
     let folder = std::env::var("SST_OVERLAY_SHOTS").unwrap();
     let folder = Path::new(&folder);
     std::fs::create_dir_all(folder).unwrap();
-    let mode = Some("Edit selected text".into());
     let listening = Listening { elapsed_sec: 17, show_duration: true, ..Default::default() };
-    let card = View::Card {
-        hint: "This may already have been inserted.".into(),
-        text: LONG.repeat(3),
-        allow_app: Some("Editor".into()),
+    let caption = |words: &str| View::Listening(Listening { caption: Some(words.into()), ..listening.clone() });
+    let warning = |tone, words: &str| {
+        View::Listening(Listening { warning: Some((tone, words.into())), ..listening.clone() })
     };
+    let working = |label: &str| View::Thinking { label: label.into() };
+    let toast = |tone, text: &str| View::Toast { tone, text: text.into() };
+    let card = |title, hint, tone, text: &str, app: Option<&str>| View::Card {
+        title,
+        hint,
+        tone,
+        text: text.into(),
+        allow_app: app.map(Into::into),
+    };
+    let moved = "You moved to another window or field. Your text is here.";
+    let unsure = card(
+        "Check whether it was inserted",
+        "This app gave no confirmation. Your text is here.",
+        Tone::Info,
+        &LONG.repeat(3),
+        Some("Editor"),
+    );
     let cases = [
-        ("waiting", View::Waiting { mode: None, reserve_caption: false }),
-        ("empty", View::Listening(Listening { caption: Some(String::new()), ..listening.clone() })),
+        ("a-starting", View::Waiting { mode: None, reserve_caption: false }),
+        ("b-slow", View::Waiting { mode: None, reserve_caption: false }),
+        ("c-listening", View::Listening(listening.clone())),
+        ("d-edit", View::Listening(Listening { mode: Some("Edit".into()), elapsed_sec: 4, ..listening.clone() })),
+        ("e-attention", warning(Tone::Warn, "No sound detected")),
+        ("f-muted", warning(Tone::Error, "Microphone is muted")),
+        ("g-last-minute", View::Listening(Listening { remaining_sec: Some(45), ..listening.clone() })),
+        ("h-finishing", working("Finishing")),
+        ("i-polishing", working("Polishing")),
+        ("j-canceled", toast(Tone::Info, "Canceled")),
+        ("k-problem", toast(Tone::Error, "Microphone not available. Check Settings.")),
+        ("l-no-words-yet", caption("")),
+        ("m-one-line", caption("我们明天 meet at 9:30")),
+        ("n-captions", caption(LONG)),
+        ("o-card", card("Not inserted", moved, Tone::Info, "The meeting starts at 10:30. 请确认会议时间和地点，然后把新的议程发给大家。", None)),
+        ("p-unsure", unsure.clone()),
+        ("q-hover", unsure),
         (
-            "partial",
-            View::Listening(Listening {
-                caption: Some("我们明天 meet at 9:30".into()), ..listening.clone()
-            }),
-        ),
-        ("listening", View::Listening(listening.clone())),
-        (
-            "caption",
-            View::Listening(Listening {
-                mode: mode.clone(),
-                mic_hint: Some("Microphone Array".into()),
-                caption: Some(LONG.into()),
-                ..listening.clone()
-            }),
-        ),
-        (
-            "warning",
-            View::Listening(Listening {
-                warning: Some((Tone::Warn, "Low microphone level".into())),
-                remaining_sec: Some(8),
-                ..listening
-            }),
-        ),
-        ("thinking", View::Thinking { label: "Editing…".into(), ai: true, mode }),
-        ("toast", View::Toast { tone: Tone::Error, text: "Microphone unavailable".into() }),
-        ("card", card.clone()),
-        ("pressed", card.clone()),
-        ("copied", card),
-        (
-            "short",
-            View::Card {
-                hint: "Copy the text below.".into(),
-                text: "你好，世界。Hello, world!".into(),
-                allow_app: None,
-            },
+            "r-not-copied",
+            card("Not inserted", "Not copied. Another app may be using the clipboard.", Tone::Error, LONG, None),
         ),
     ];
     for (name, view) in cases {
@@ -133,20 +133,16 @@ fn shots() {
         let mut scene = Scene::new();
         scene.show(1, view, None, Instant::now());
         for i in 0..24 {
-            scene.level(0.1 * (i as f32 * 0.6).sin().abs());
+            scene.level(if name == "e-attention" { 0. } else { 0.1 * (i as f32 * 0.6).sin().abs() });
         }
-        if name == "copied" {
-            scene.buttons.copied = true;
-            scene.buttons.hover = Some(Button::Copy);
-        }
-        if name == "pressed" {
+        scene.slow = name == "b-slow";
+        if name == "q-hover" {
             scene.buttons.hover = Some(Button::Allow);
-            scene.buttons.down = Some(Button::Allow);
         }
         for percent in [100, 150, 200] {
             let scale = percent as f32 / 100.;
             let c = Canvas::new(SIZE { cx: (w * scale) as i32, cy: (h * scale) as i32 }, scale).unwrap();
-            draw::render(&c, &scene, 0.5).unwrap();
+            draw::render(&c, &scene, 0.).unwrap();
             assert!(c.pixels().chunks_exact(4).any(|p| p[3] == 255));
             assert_eq!(c.pixels()[3], 0);
             png(&c, &folder.join(format!("{name}-{percent}.png"))).unwrap();

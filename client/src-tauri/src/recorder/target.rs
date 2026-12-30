@@ -14,12 +14,11 @@ use std::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 
-const MOVED: &str = "The selection moved, so nothing was replaced. Press Ctrl + C to copy.";
-const NO_WINDOW: &str = "No active window. Please try again.";
-const FOCUS: &str =
-    "You moved to another window or field, so nothing was typed. Press Ctrl + C to copy.";
-const FALLBACK: &str =
-    "This app won't accept text directly. Press Ctrl + C to copy, or Esc to dismiss.";
+const MOVED: &str = "The selection changed. Your text is here.";
+const NO_WINDOW: &str = "Click a text field first, then speak";
+const FOCUS: &str = "You moved to another window or field. Your text is here.";
+const FALLBACK: &str = "This app does not accept text directly. Your text is here.";
+const HELD: &str = "A key was still held down. Your text is here.";
 
 fn read(edit: bool) -> Result<AppContext, &'static str> {
     let (tx, rx) = mpsc::channel();
@@ -141,7 +140,7 @@ pub(super) fn check(
     let start = Instant::now();
     while held() {
         if start.elapsed() >= Duration::from_secs(1) {
-            return Err(FALLBACK);
+            return Err(HELD);
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -163,7 +162,7 @@ pub(super) fn check(
 
 pub(super) fn insert(ctx: &AppContext, text: &str, restore: bool, optimistic: bool) -> Report {
     if held() {
-        return Report::Held(FALLBACK, None);
+        return Report::Held(HELD, None);
     }
     let start = Instant::now();
     let Some(r) = paste::paste_recording(text, ctx, restore) else {
@@ -172,7 +171,7 @@ pub(super) fn insert(ctx: &AppContext, text: &str, restore: bool, optimistic: bo
     if !r.ok || r.uncertain {
         Report::Held(UNCONFIRMED, None)
     } else if optimistic {
-        Report::Held("May already be inserted", Some(ctx.process_name.clone()))
+        Report::Held(UNCONFIRMED, Some(ctx.process_name.clone()))
     } else if r.strategy.as_deref() == Some("send_input")
         && start.elapsed() >= Duration::from_millis(1200)
     {

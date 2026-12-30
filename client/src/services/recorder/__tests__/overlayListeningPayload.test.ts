@@ -48,7 +48,6 @@ describe('listening 更新必须始终携带布局判据', () => {
     ['showNoSignalWarning', (s) => s.showNoSignalWarning()],
     ['showMicMutedAlert', (s) => s.showMicMutedAlert()],
     ['clearWarning', (s) => s.clearWarning()],
-    ['showTimeoutWarning', (s) => s.showTimeoutWarning()],
     ['pushListeningBars', (s) => s.pushListeningBars([3, 5, 8], true)],
   ]
 

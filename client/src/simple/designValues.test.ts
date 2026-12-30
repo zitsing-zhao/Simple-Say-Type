@@ -37,7 +37,6 @@ describe('design values', () => {
 
   it('both versions of the floating bar use the approved colors', () => {
     const approved = Object.fromEntries(hexColors(reference).filter(([name]) => name.startsWith('--overlay-')))
-    delete approved['--overlay-on-accent'] // for the Copy button of the coming result card
     expect(Object.fromEntries(hexColors(overlay))).toEqual(approved)
     const rust = [...native.matchAll(/^const (\w+): u32 = 0x([0-9a-f]{6});/gm)]
     expect(Object.fromEntries(rust.map(([, name, hex]) => [`--overlay-${name.toLowerCase().replace('_', '-')}`, `#${hex}`]))).toEqual(approved)

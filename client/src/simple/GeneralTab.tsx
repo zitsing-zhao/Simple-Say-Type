@@ -6,7 +6,7 @@ import { useT } from '@/i18n/useT'
 import { invoke } from '@/services/bridge'
 import { isWindowsWebView } from '@/services/recorder/windowsDirect'
 import { getSetting, setSetting } from '@/services/store'
-import { modeMessage, useLowMemoryMode } from './nativeMode'
+import { modeMessage, type LowMemoryMode } from './nativeMode'
 import {
   Advanced, CardGroup, Message, PageHeading, RestartButton, SectionLabel, SettingRow, SettingSelect,
 } from './SettingPrimitives'
@@ -57,8 +57,7 @@ function IdleUnloadRow() {
   )
 }
 
-function AdvancedSettings({ mic, micLabel }: { mic: string; micLabel: string }) {
-  const { status, turn, error, micNote } = useLowMemoryMode(mic, micLabel)
+function AdvancedSettings({ lowMemory: { status, turn, error, micNote } }: { lowMemory: LowMemoryMode }) {
   const message = status && modeMessage(status)
   return (
     <Advanced note={message ? (message.restart ? 'Restart needed' : 'Low-memory mode not used') : undefined}>
@@ -77,14 +76,12 @@ function AdvancedSettings({ mic, micLabel }: { mic: string; micLabel: string }) 
 }
 
 interface GeneralTabProps {
-  /** Microphone saved for the normal mode and its name, carried over to the low-memory mode. */
-  mic: string
-  micLabel: string
+  lowMemory: LowMemoryMode
   autoStart: boolean
   onToggleAutoStart: () => void
 }
 
-export function GeneralTab({ mic, micLabel, autoStart, onToggleAutoStart }: GeneralTabProps) {
+export function GeneralTab({ lowMemory, autoStart, onToggleAutoStart }: GeneralTabProps) {
   const t = useT()
 
   return (
@@ -96,7 +93,7 @@ export function GeneralTab({ mic, micLabel, autoStart, onToggleAutoStart }: Gene
             <Switch checked={autoStart} onChange={onToggleAutoStart} labelledBy="autostart" />
           </SettingRow>
         </CardGroup>
-        {isWindowsWebView() && <AdvancedSettings mic={mic} micLabel={micLabel} />}
+        {isWindowsWebView() && <AdvancedSettings lowMemory={lowMemory} />}
       </section>
       <section className="simple-section">
         <SectionLabel>{t('simple.general.sectionAbout')}</SectionLabel>

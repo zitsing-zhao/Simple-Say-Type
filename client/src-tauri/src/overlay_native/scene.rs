@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{POINT, RECT, SIZE};
 
 pub const BARS: usize = 24;
+/// Nobody notices a shorter wait. After it the bar says what it waits for.
+const SOON: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -16,7 +18,6 @@ pub enum Button {
 pub struct Buttons {
     pub hover: Option<Button>,
     pub down: Option<Button>,
-    pub copied: bool,
 }
 
 pub struct Scene {
@@ -26,7 +27,9 @@ pub struct Scene {
     pub bars: [f32; BARS],
     pub buttons: Buttons,
     pub changed: bool,
-    pub since: Instant,
+    /// When the microphone counts as slow, while nobody knows yet.
+    slow_at: Option<Instant>,
+    pub slow: bool,
 }
 
 impl Scene {
@@ -38,7 +41,8 @@ impl Scene {
             bars: [2.; BARS],
             buttons: Buttons::default(),
             changed: false,
-            since: Instant::now(),
+            slow_at: None,
+            slow: false,
         }
     }
 
@@ -54,7 +58,12 @@ impl Scene {
         if run != self.run || self.view.is_none() {
             self.bars.fill(2.);
         }
-        self.since = now;
+        // The view changes once more while waiting, when the settings are read.
+        let waiting = matches!(view, View::Waiting { .. });
+        if !waiting || run != self.run || !matches!(self.view, Some(View::Waiting { .. })) {
+            self.slow = false;
+            self.slow_at = waiting.then(|| now + SOON);
+        }
         self.buttons = Buttons::default();
         self.run = run;
         self.view = Some(view);
@@ -65,11 +74,22 @@ impl Scene {
         if run == self.run {
             self.view = None;
             self.deadline = None;
+            self.slow_at = None;
             self.changed = false;
         }
     }
 
+    /// When `expire` has something to do.
+    pub fn next(&self) -> Option<Instant> {
+        self.deadline.into_iter().chain(self.slow_at).min()
+    }
+
     pub fn expire(&mut self, now: Instant) {
+        if self.slow_at.is_some_and(|at| at <= now) {
+            self.slow_at = None;
+            self.slow = true;
+            self.changed = true;
+        }
         if self.deadline.is_some_and(|at| at <= now) {
             self.hide(self.run);
         }
@@ -94,26 +114,17 @@ impl Scene {
     }
 
     pub fn animated(&self) -> bool {
-        matches!(self.view, Some(View::Waiting { .. } | View::Thinking { .. }))
+        matches!(self.view, Some(View::Thinking { .. }))
     }
 }
 
 pub fn design(view: &View) -> (f32, f32) {
-    let (caption, mode, mic) = match view {
-        View::Card { .. } => return (520., 224.),
-        View::Toast { .. } => return (360., 64.),
-        View::Thinking { mode, .. } => (false, mode.is_some(), false),
-        View::Waiting { mode, reserve_caption } => (*reserve_caption, mode.is_some(), false),
-        View::Listening(Listening { mode, mic_hint, caption, .. }) => {
-            (caption.is_some(), mode.is_some(), mic_hint.is_some())
+    match view {
+        View::Card { .. } => (520., 264.),
+        View::Waiting { reserve_caption: true, .. } | View::Listening(Listening { caption: Some(_), .. }) => {
+            (480., 200.)
         }
-    };
-    match (caption, mode as u8 + mic as u8) {
-        (true, 0) => (480., 200.),
-        (true, _) => (480., 244.),
-        (false, 0) => (360., 64.),
-        (false, 1) => (480., 104.),
-        (false, _) => (480., 144.),
+        _ => (480., 64.),
     }
 }
 
@@ -174,14 +185,30 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_microphone_is_named_once_400_ms_after_the_key() {
+        let mut scene = Scene::new();
+        let now = Instant::now();
+        scene.show(1, waiting(), None, now);
+        let later = now + Duration::from_millis(300);
+        scene.show(1, View::Waiting { mode: None, reserve_caption: true }, None, later);
+        assert!(scene.next() == Some(now + SOON));
+        scene.expire(later);
+        assert!(!scene.slow);
+        scene.expire(now + SOON);
+        assert!(scene.slow && scene.next().is_none());
+        scene.show(1, View::Listening(Listening::default()), None, now + SOON);
+        assert!(!scene.slow && scene.next().is_none());
+    }
+
+    #[test]
     fn bottom_anchor_on_negative_monitor_and_small_work_area() {
         let work = RECT { left: -1920, top: -50, right: 0, bottom: 990 };
-        for size in [(360., 64.), (480., 244.), (520., 224.)] {
+        for size in [(480., 64.), (480., 200.), (520., 264.)] {
             let b = place(work, 1.5, 1.23, size);
             assert_eq!(b.origin.y + b.size.cy, 990 - 108);
             assert!((b.origin.x * 2 + b.size.cx + 1920).abs() <= 1);
         }
-        let b = place(RECT { left: 0, top: 0, right: 800, bottom: 400 }, 2., 2.25, (520., 224.));
+        let b = place(RECT { left: 0, top: 0, right: 800, bottom: 400 }, 2., 2.25, (520., 264.));
         assert!(b.origin.x >= 16 && b.origin.y >= 16 && b.size.cx <= 768 && b.size.cy <= 368);
     }
 }

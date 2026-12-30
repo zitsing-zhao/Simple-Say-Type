@@ -4,7 +4,7 @@ use crate::{
     textproc::{self as rules, PolishRequest, PolishStyle, TextOptions},
 };
 
-pub(super) const SELECT: &str = "Select some text first, then tap or hold the key and speak";
+pub(super) const SELECT: &str = "Select text first, then speak";
 
 pub(super) struct ResultText {
     pub text: String,
@@ -32,7 +32,7 @@ impl TextRules for NativeRules {
         }
         let usable = rules::usable_text_context(ctx).ok_or(SELECT)?;
         if usable.has_objects {
-            return Err("The selection contains a picture or table, so it was left alone");
+            return Err("Pictures and tables can’t be edited");
         }
         let mut text = usable.context;
         if text.selected_text.trim().is_empty() {

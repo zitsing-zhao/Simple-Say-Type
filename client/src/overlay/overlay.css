@@ -6,104 +6,157 @@
   --overlay-border: #51645b;
   --overlay-text: #eef5f1;
   --overlay-text-muted: #adbeb6;
-  --overlay-text-dim: var(--overlay-text-muted);
   --overlay-recording: #ff6b78;
   --overlay-error: #ff9b9f;
   --overlay-warning: #f2c46d;
   --overlay-accent: #8ad6ba;
+  --overlay-on-accent: #08382a;
   --overlay-shadow: inset 0 0 0 1px var(--overlay-border), 0 4px 12px #0004;
-  --radius: 10px;
   color: var(--overlay-text);
   font-family: "Palatino Linotype", Palatino, "Noto Serif SC", "Microsoft YaHei UI", serif;
+  font-size: 14px;
+  line-height: 20px;
 }
 .simple-overlay * { scrollbar-width: none; }
 
-.simple-overlay .simple-overlay-card { border-radius: 16px; }
-
-.simple-overlay-card-label {
-  display: block;
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 700;
-}
-.simple-overlay-card-label.flex { display: flex; }
-
-.simple-overlay-button {
-  display: inline-flex;
+/* The bar: one line, 8 px between things */
+.simple-overlay-bar {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  height: 32px;
-  border: 1px solid var(--overlay-text-muted);
+  gap: 8px;
+  height: 36px;
+  max-width: calc(100vw - 14px);
+  padding: 0 14px;
   border-radius: 999px;
-  color: var(--overlay-text);
-  font-size: 12px;
-}
-.simple-overlay-button:hover { background: var(--overlay-surface); }
-.simple-overlay-button:active { background: var(--overlay-border); }
-.simple-overlay-button[data-tone] { border-color: var(--overlay-accent); }
-.simple-overlay-button[data-tone="success"] { color: var(--overlay-accent); }
-.simple-overlay button:focus-visible { outline: 2px solid var(--overlay-accent); outline-offset: 2px; }
-
-.simple-overlay-mode { border-radius: 999px; }
-.simple-overlay-mode span { font-size: 12px; line-height: 16px; }
-.simple-overlay-pill {
-  min-height: 36px;
-  padding: 6px 14px;
-  border-radius: 18px;
+  background: var(--overlay-bg);
   box-shadow: var(--overlay-shadow);
+  white-space: nowrap;
 }
-.simple-overlay .overlay-pill-surface {
-  border-radius: inherit;
-  animation-duration: 120ms;
-  clip-path: none;
-}
-.simple-overlay .overlay-preparing-indicator {
-  justify-self: start;
-  gap: 4px;
-  transform: none;
-}
-.simple-overlay .overlay-preparing-indicator .simple-overlay-stage-label { margin-inline-start: 4px; }
-.simple-overlay .overlay-recording-content {
-  clip-path: none;
-  transition: opacity 130ms ease-out;
-}
-
-.simple-overlay-record-mark {
+.simple-overlay-dot {
   flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--overlay-recording);
+  box-shadow: inset 0 0 0 1.5px var(--overlay-text-muted);
 }
-.simple-overlay-stage-label { font-size: 12px; }
-.simple-overlay-meter {
+.simple-overlay-dot[data-on] {
+  background: var(--overlay-recording);
+  box-shadow: none;
+}
+.simple-overlay-wave {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 18px;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--overlay-text-muted);
+  height: 16px;
 }
-.simple-overlay-timer {
+.simple-overlay-wave i {
+  width: 2px;
+  border-radius: 1px;
+  background: var(--overlay-text-muted);
+}
+.simple-overlay-time {
   min-width: 30px;
-  font-size: 12px;
   text-align: right;
+  color: var(--overlay-text-muted);
+  font-variant-numeric: tabular-nums;
 }
+.simple-overlay-attention { color: var(--overlay-warning); }
 
-.simple-overlay-progress { border-radius: 999px; background: var(--overlay-surface); }
-.simple-overlay .overlay-progress-sheen { display: none; }
-.simple-overlay .overlay-pill-content-enter { animation-duration: 150ms; }
-.simple-overlay .overlay-attention { animation: none; }
+.simple-overlay-problem,
+.simple-overlay-working {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+.simple-overlay-problem { color: var(--overlay-error); }
+.simple-overlay-problem[data-tone="warn"] { color: var(--overlay-warning); }
+.simple-overlay-card .simple-overlay-problem { margin-top: 2px; }
+.simple-overlay-working circle { stroke: var(--overlay-border); }
+.simple-overlay-working { animation: simple-overlay-turn 1s linear infinite; }
+@keyframes simple-overlay-turn { to { transform: rotate(1turn); } }
 
+/* Captions: up to three lines, the newest at the bottom */
 .simple-overlay-caption {
-  padding: 8px 15px;
+  width: 440px;
+  max-width: calc(100vw - 14px);
+  padding: 10px 16px;
   border-radius: 16px;
   background: var(--overlay-bg);
   box-shadow: var(--overlay-shadow);
-  color: var(--overlay-text);
+  line-height: 24px;
 }
-.simple-overlay-caption.overlay-caption-enter { animation-duration: 120ms; }
+.simple-overlay-caption > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 72px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Cards */
+.simple-overlay-card {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--overlay-bg);
+  box-shadow: var(--overlay-shadow);
+}
+.simple-overlay-title { font-weight: 700; }
+.simple-overlay-hint { color: var(--overlay-text-muted); }
+.simple-overlay-hint[data-failed] { color: var(--overlay-error); }
+.simple-overlay-text {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--overlay-surface);
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+.simple-overlay-text p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.simple-overlay-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.simple-overlay-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 16px;
+  overflow: hidden;
+  border: 1px solid var(--overlay-text-muted);
+  border-radius: 999px;
+}
+.simple-overlay-button.w-8 { padding: 0; }
+.simple-overlay-button.absolute { position: absolute; }
+.simple-overlay-button-main {
+  border-color: transparent;
+  background: var(--overlay-accent);
+  color: var(--overlay-on-accent);
+  font-weight: 700;
+}
+.simple-overlay-button:hover::after,
+.simple-overlay-button:active::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  background: currentColor;
+  opacity: 0.08;
+}
+.simple-overlay-button:active::after { opacity: 0.12; }
+.simple-overlay-button[data-tone] { border-color: var(--overlay-accent); }
+.simple-overlay-button[data-tone="success"] { color: var(--overlay-accent); }
+.simple-overlay button:focus-visible { outline: 2px solid var(--overlay-accent); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
   .simple-overlay *, .simple-overlay *::before, .simple-overlay *::after {

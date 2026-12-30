@@ -198,14 +198,15 @@ fn paint(
     scene: &Scene,
     bounds: Bounds,
     screen: &Screen,
+    start: Instant,
 ) -> Result<()> {
     let first = canvas.is_none();
     if canvas.as_ref().is_none_or(|c| c.size != bounds.size || c.scale != bounds.scale) {
         *canvas = Some(Canvas::new(bounds.size, bounds.scale)?);
     }
     let Some(c) = canvas else { return Err(Error::from_win32()) };
-    let phase = if screen.motion { scene.since.elapsed().as_secs_f32() } else { 0.4 };
-    draw::render(c, scene, phase)?;
+    let turn = if screen.motion { (start.elapsed().as_millis() % 1000) as f32 / 1000. } else { 0. };
+    draw::render(c, scene, turn)?;
     if !scene.card() {
         window.interactive(false)?;
     }
@@ -234,9 +235,9 @@ fn paint(
 fn mouse(scene: &mut Scene, c: &Canvas, msg: &MSG, events: &Events) {
     let x = msg.lParam.0 as i16 as f32 / c.scale;
     let y = (msg.lParam.0 >> 16) as i16 as f32 / c.scale;
-    let hit = if msg.message == MOUSE_LEAVE { None } else { draw::hit(c, scene, x, y) };
+    let hit = if msg.message == MOUSE_LEAVE { None } else { draw::hit(scene, x, y) };
     let buttons = &mut scene.buttons;
-    let before = (buttons.hover, buttons.down, buttons.copied);
+    let before = (buttons.hover, buttons.down);
     buttons.hover = hit;
     match msg.message {
         WM_MOUSEMOVE => unsafe {
@@ -252,10 +253,7 @@ fn mouse(scene: &mut Scene, c: &Canvas, msg: &MSG, events: &Events) {
         WM_LBUTTONUP if buttons.down.take() == hit => {
             let run = scene.run;
             match hit {
-                Some(Button::Copy) => {
-                    buttons.copied = true;
-                    report(events, OverlayEvent::Copy { run });
-                }
+                Some(Button::Copy) => report(events, OverlayEvent::Copy { run }),
                 Some(Button::Allow) => report(events, OverlayEvent::AllowDirectInsert { run }),
                 Some(Button::Close) => report(events, OverlayEvent::Close { run }),
                 None => {}
@@ -263,7 +261,7 @@ fn mouse(scene: &mut Scene, c: &Canvas, msg: &MSG, events: &Events) {
         }
         _ => {}
     }
-    scene.changed |= before != (buttons.hover, buttons.down, buttons.copied);
+    scene.changed |= before != (buttons.hover, buttons.down);
 }
 
 fn pump(
@@ -278,7 +276,8 @@ fn pump(
     let mut failed = None;
     let mut canvas = None;
     let mut painted_card = false;
-    let mut next_frame = Instant::now();
+    let start = Instant::now();
+    let mut next_frame = start;
     let mut refresh = true;
     loop {
         let mut msg = MSG::default();
@@ -316,7 +315,7 @@ fn pump(
 
         let now = Instant::now();
         scene.expire(now);
-        let mut due = scene.deadline;
+        let mut due = scene.next();
         if let Some(view) = &scene.view {
             if pinned != Some(scene.run) {
                 screen.select();
@@ -334,7 +333,7 @@ fn pump(
                             screen.refresh()?;
                         }
                         let bounds = place(screen.work, screen.dpi, screen.text, design(view));
-                        paint(window, &mut canvas, scene, bounds, &screen)
+                        paint(window, &mut canvas, scene, bounds, &screen, start)
                     })();
                     refresh = false;
                     painted_card = result.is_ok() && scene.card();

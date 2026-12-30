@@ -6,15 +6,14 @@ import { deleteApiKey, hasApiKey, saveApiKey, SPEECH_KEY_ID } from '@/services/s
 import { getSetting, setSetting } from '@/services/store'
 import { ApiKeyRow } from './ApiKeyRow'
 import { CLOUD_SPEECH_KEY, qwenMessage, readCloudSpeechProblem, type CloudSpeechProblem } from './cloudSpeech'
-import { useLowMemoryMode } from './nativeMode'
+import type { LowMemoryMode } from './nativeMode'
 import { Message, RestartButton, reveal, SettingRow, SettingSelect } from './SettingPrimitives'
 
 const OPTIONS = [{ value: 'pc', label: 'On this PC' }, { value: 'qwen', label: 'Qwen' }]
 
 /** Where speech is recognized. Qwen sends the voice away and costs money, so it takes a second step. */
-export function RecognizeSpeech({ native, mic, micLabel }: { native: boolean; mic: string; micLabel: string }) {
+export function RecognizeSpeech({ native, mode }: { native: boolean; mode: LowMemoryMode }) {
   const t = useT()
-  const mode = useLowMemoryMode(mic, micLabel)
   const [enabled, setEnabled] = useState<boolean | null>(null)
   const [problem, setProblem] = useState<CloudSpeechProblem | null>(null)
   const [settingUp, setSettingUp] = useState(false)
@@ -44,9 +43,16 @@ export function RecognizeSpeech({ native, mic, micLabel }: { native: boolean; mi
     setKeyError('')
   }
 
+  const turnModeOn = async () => {
+    setError('')
+    const done = await mode.turn(true)
+    if (!done) setError('Couldn’t apply this setting. Try again.')
+    return done
+  }
+
   const turn = async (on: boolean) => {
     setError('')
-    if (on && !native && !await mode.turn(true)) return
+    if (on && !native && !await turnModeOn()) return
     try {
       await setSetting(CLOUD_SPEECH_KEY, on)
       setEnabled(on)
@@ -91,7 +97,7 @@ export function RecognizeSpeech({ native, mic, micLabel }: { native: boolean; mi
 
   const fix = {
     restart: <RestartButton />,
-    mode: <Button variant="outline" onClick={() => { void mode.turn(true) }}>Turn on</Button>,
+    mode: <Button variant="outline" onClick={() => { void turnModeOn() }}>Turn on</Button>,
     key: (
       <Button variant="outline" onClick={() => { if (keySaved) editKey('', true); else setSettingUp(true) }}>
         {keySaved ? 'Replace key' : 'Add key'}
@@ -124,7 +130,7 @@ export function RecognizeSpeech({ native, mic, micLabel }: { native: boolean; mi
             onChange={(value) => { if (value === 'qwen') setSettingUp(true); else void turn(false) }} />
         )}
       </SettingRow>
-      {(error || mode.error) && <Message>{error || mode.error}</Message>}
+      {error && <Message>{error}</Message>}
       {message && (
         <Message problem={message.fix !== 'restart'} action={message.fix && fix[message.fix]}>
           {message.text}{message.fix === 'restart' && mode.micNote}

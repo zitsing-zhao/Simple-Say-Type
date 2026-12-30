@@ -5,7 +5,7 @@ use super::{
     mic,
     overlay_api::RunId,
     settings::{flag, Engine, Settings},
-    state::{Event, Report, LOST},
+    state::{Event, Report, FAILED, LOST, NO_SPEECH},
     target,
     text::{NativeRules, TextRules},
 };
@@ -96,7 +96,7 @@ impl Stream {
     fn finish(self) -> Result<String, &'static str> {
         tauri::async_runtime::block_on(local_stream::local_stream_finish(self.0))
             .map(|r| r.text)
-            .map_err(|_| "Speech recognition failed. Please try again.")
+            .map_err(|_| NOT_RECOGNIZED)
     }
 }
 /// What turns this recording into text.
@@ -105,7 +105,8 @@ enum Source {
     Cloud(Cloud),
 }
 
-const NO_MODEL: &str = "Speech model unavailable. Check Settings.";
+const NO_MODEL: &str = "Speech model not available. Check Settings.";
+const NOT_RECOGNIZED: &str = "Speech recognition failed. Say it again.";
 fn downloaded(id: &str) -> bool {
     crate::models::registry::list_downloaded_models()
         .iter()
@@ -179,7 +180,7 @@ pub fn spawn(
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 record(app, edit, &rx, &lease, &out, &NativeRules)
             }))
-            .unwrap_or(Err("Recording failed. Please try again."));
+            .unwrap_or(Err(FAILED));
             if let Err(msg) = result {
                 out.send(Report::Failed(msg));
             }
@@ -261,10 +262,10 @@ fn record(
         return Ok(());
     }
     let endpoints = audio_mute::capture_endpoints_with_ids().unwrap_or_default();
-    let choice = mic::choose(s.mic.clone(), &endpoints, &mic::last_good(&db));
-    let label_known = choice.uid.is_some();
+    let uid = mic::choose(s.mic.clone(), &endpoints, &mic::last_good(&db));
+    let label_known = uid.is_some();
     let level = out.clone();
-    let info = capture::open_recorder(choice.uid, feed, move |event| {
+    let info = capture::open_recorder(uid, feed, move |event| {
         level.send(match event {
             CaptureEvent::Level {
                 samples,
@@ -278,18 +279,14 @@ fn record(
             CaptureEvent::Lost => Report::Lost,
         })
     })
-    .map_err(|_| "Microphone unavailable. Check Settings.")?;
+    .map_err(|_| "Microphone not available. Check Settings.")?;
     let mut mic = Mic(Some(info.session_id));
     if !live() {
         return Ok(());
     }
     let mute = out.clone();
     let label = label_known.then(|| info.name.clone());
-    out.send(Report::Opened(if choice.skipped_virtual {
-        format!("Skipped virtual mic, using {}", info.name)
-    } else {
-        info.name.clone()
-    }));
+    out.send(Report::Opened);
     let _ = thread::Builder::new()
         .name("recording-mute".into())
         .spawn(move || {
@@ -331,9 +328,7 @@ fn record(
         Source::Cloud(cloud) => match cloud.finish() {
             Ok(text) => (text, clean),
             Err(_) if !live() => return Ok(()),
-            Err(_) if !downloaded(&s.engine.id) => {
-                return Err("Cloud speech failed. Please try again.")
-            }
+            Err(_) if !downloaded(&s.engine.id) => return Err(NOT_RECOGNIZED),
             Err(pcm) => {
                 let stream = Stream::open(&s.engine, |_| {})?;
                 let _ = local_stream::feed_native(stream.0, &pcm);
@@ -346,7 +341,7 @@ fn record(
         return Ok(());
     }
     if text.trim().is_empty() {
-        return Err("No speech detected");
+        return Err(NO_SPEECH);
     }
     mic::remember(&db, &info.name, &endpoints);
     let rendered = rules.render(&s, &ctx, &text, samples, |request| {
@@ -370,10 +365,7 @@ fn record(
         return Ok(());
     }
     if !rendered.replace {
-        out.send(Report::Held(
-            "The edit failed. Your text is unchanged. You said:",
-            None,
-        ));
+        out.send(Report::Held("The edit failed. Your text is unchanged. You said:", None));
         return Ok(());
     }
     let optimistic = match target::check(&mut ctx, rules, stop, modifier) {

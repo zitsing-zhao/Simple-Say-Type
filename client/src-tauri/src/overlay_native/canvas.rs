@@ -72,9 +72,10 @@ impl Drop for Bitmap {
 }
 
 pub struct Canvas {
-    pub card_top: std::cell::Cell<f32>,
     brush: ID2D1SolidColorBrush,
     target: ID2D1DCRenderTarget,
+    shapes: ID2D1Factory,
+    round: ID2D1StrokeStyle,
     fonts: IDWriteFactory,
     fallback: Option<IDWriteFontFallback>,
     // Drop the render target before deselecting the bitmap.
@@ -97,7 +98,6 @@ pub struct Font(pub f32, pub i32); // size, weight
 
 pub struct Text {
     layout: IDWriteTextLayout,
-    units: u32,
     pub width: f32,
     pub height: f32,
 }
@@ -140,7 +140,16 @@ impl Canvas {
             target.BindDC(dib.dc, &RECT { left: 0, top: 0, right: size.cx, bottom: size.cy })?;
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = target.CreateSolidColorBrush(&color(0, 1.), None)?;
-            Ok(Self { target, brush, fonts, fallback, dib, size, scale, card_top: Default::default() })
+            let round = factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    miterLimit: 10.,
+                    ..Default::default()
+                },
+                None,
+            )?;
+            Ok(Self { target, brush, shapes: factory, round, fonts, fallback, dib, size, scale })
         }
     }
 
@@ -202,9 +211,48 @@ impl Canvas {
                 D2D_POINT_2F { x: b.0, y: b.1 },
                 &self.brush,
                 width,
+                &self.round,
+            );
+        }
+    }
+
+    /// A circle around `c`. `r` is the middle of the stroke.
+    pub fn ring(&self, c: (f32, f32), r: f32, rgb: u32, width: f32) {
+        let center = D2D_POINT_2F { x: c.0, y: c.1 };
+        unsafe {
+            self.brush.SetColor(&color(rgb, 1.));
+            self.target.DrawEllipse(
+                &D2D1_ELLIPSE { point: center, radiusX: r, radiusY: r },
+                &self.brush,
+                width,
                 None,
             );
         }
+    }
+
+    /// A quarter of that circle, clockwise from `turn` (0 = top, 1 = once around).
+    pub fn quarter(&self, c: (f32, f32), r: f32, turn: f32, rgb: u32, width: f32) -> Result<()> {
+        let at = |turn: f32| {
+            let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+            D2D_POINT_2F { x: c.0 + r * sin, y: c.1 - r * cos }
+        };
+        unsafe {
+            let path = self.shapes.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(at(turn), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: at(turn + 0.25),
+                size: D2D_SIZE_F { width: r, height: r },
+                rotationAngle: 0.,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            self.brush.SetColor(&color(rgb, 1.));
+            self.target.DrawGeometry(&path, &self.brush, width, &self.round);
+        }
+        Ok(())
     }
 
     // None = keep all shaped lines for bottom clipping. A line limit uses
@@ -250,7 +298,6 @@ impl Canvas {
             layout.GetMetrics(&mut metrics)?;
             Ok(Text {
                 layout,
-                units: units.len() as u32,
                 width: metrics.width.ceil().min(width),
                 height: metrics.height,
             })
@@ -269,30 +316,11 @@ impl Canvas {
         }
     }
 
-    pub fn caption(&self, text: &Text, area: D2D_RECT_F, rgb: u32, caret: u32) {
+    /// The newest lines: what does not fit is cut off at the top.
+    pub fn caption(&self, text: &Text, area: D2D_RECT_F, rgb: u32) {
         unsafe {
             self.target.PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
-            let top = area.top.min(area.bottom - text.height);
-            self.text(text, area.left, top, rgb);
-            let (mut x, mut y) = (0., 0.);
-            if text
-                .layout
-                .HitTestTextPosition(
-                    text.units,
-                    false,
-                    &mut x,
-                    &mut y,
-                    &mut DWRITE_HIT_TEST_METRICS::default(),
-                )
-                .is_ok()
-            {
-                self.fill(
-                    rect((area.left + x + 2.).min(area.right - 1.5), top + y + 5., 1.5, 14.),
-                    0.75,
-                    caret,
-                    1.,
-                );
-            }
+            self.text(text, area.left, area.top.min(area.bottom - text.height), rgb);
             self.target.PopAxisAlignedClip();
         }
     }

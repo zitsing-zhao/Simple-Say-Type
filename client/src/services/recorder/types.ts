@@ -8,13 +8,12 @@ export type OverlayWidthPreset = 'short' | 'medium' | 'long'
 
 export interface OverlayWidthConfig {
   barCount: number
-  windowWidth: number
 }
 
 export const OVERLAY_WIDTH_PRESETS: Record<OverlayWidthPreset, OverlayWidthConfig> = {
-  short: { barCount: 12, windowWidth: 200 },
-  medium: { barCount: 18, windowWidth: 280 },
-  long: { barCount: 24, windowWidth: 360 },
+  short: { barCount: 12 },
+  medium: { barCount: 18 },
+  long: { barCount: 24 },
 }
 
 export interface OverlayCommonPayload {
@@ -91,7 +90,7 @@ export function formatRecordingLimit(): string {
  * 悬浮窗计时区要显示的内容。
  *
  * 最后一分钟把"已录多久"换成"还剩多久"：到点会自动结束，此时用户更需要知道剩余时间。
- * 文案保持紧凑（`剩余 47s`）—— 胶囊宽度按波形条数固定，太长会被裁掉。
+ * 两种都写成 `m:ss`：数字等宽，走秒时胶囊宽度不变。
  */
 export function formatRecordingTimer(elapsedSec: number): {
   text: string
@@ -101,8 +100,9 @@ export function formatRecordingTimer(elapsedSec: number): {
   const elapsed = Math.max(0, Math.floor(elapsedSec || 0))
   const remainingSec = Math.max(0, MAX_RECORDING_SEC - elapsed)
   const countdown = remainingSec <= RECORDING_COUNTDOWN_SEC
+  const clock = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
   return {
-    text: countdown ? t('recording.remainingSeconds', { seconds: remainingSec }) : `${elapsed}s`,
+    text: countdown ? t('recording.remaining', { time: clock(remainingSec) }) : clock(elapsed),
     countdown,
     remainingSec,
   }

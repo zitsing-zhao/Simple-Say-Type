@@ -84,3 +84,5 @@ export function useLowMemoryMode(mic: string, micLabel: string) {
 
   return { status, turn, error, micNote: micLost ? ' It will use the Automatic microphone.' : '' }
 }
+
+export type LowMemoryMode = ReturnType<typeof useLowMemoryMode>

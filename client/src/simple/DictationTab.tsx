@@ -6,6 +6,7 @@ import { Switch } from '@/components/ui/switch'
 import { isDirectCaptureOn, isWindowsWebView, setDirectCaptureOn } from '@/services/recorder/windowsDirect'
 import type { SelectOption } from '@/components/ui/select'
 import { useT } from '@/i18n/useT'
+import type { LowMemoryMode } from './nativeMode'
 import { RecognizeSpeech } from './RecognizeSpeech'
 import { choicesExcept, SHORTCUT_CHOICES } from './shortcutChoices'
 import { Advanced, CardGroup, PageHeading, SectionLabel, SettingRow, SettingSelect } from './SettingPrimitives'
@@ -72,19 +73,19 @@ function Status({ model, dictateKey, onDownload }: {
 
 interface DictationTabProps {
   native: boolean
+  lowMemory: LowMemoryMode
   modelState: SpeechModelState
   onDownloadModel: () => void
   dictateKey: string
   editKey: string
   mic: string
-  micLabel: string
   micOptions: SelectOption[]
   onChangeKey: (setting: 'shortcutHandsFree' | 'shortcutEdit', value: string) => void
   onChangeMic: (value: string) => void
 }
 
 export function DictationTab({
-  native, modelState, onDownloadModel, dictateKey, editKey, mic, micLabel, micOptions, onChangeKey, onChangeMic,
+  native, lowMemory, modelState, onDownloadModel, dictateKey, editKey, mic, micOptions, onChangeKey, onChangeMic,
 }: DictationTabProps) {
   const t = useT()
   const [nativeCapture, setNativeCapture] = useState(isDirectCaptureOn)
@@ -113,9 +114,10 @@ export function DictationTab({
           <SettingRow id="mic" title={t('mic.title')}>
             <SettingSelect value={mic} onChange={onChangeMic} options={micOptions} labelledBy="mic" />
           </SettingRow>
-          {isWindowsWebView() && <RecognizeSpeech native={native} mic={mic} micLabel={micLabel} />}
+          {isWindowsWebView() && <RecognizeSpeech native={native} mode={lowMemory} />}
         </CardGroup>
-        {isWindowsWebView() && (
+        {/* Low-memory mode always captures natively. */}
+        {isWindowsWebView() && !native && (
           <Advanced>
             <SettingRow id="native-capture" title={t('simple.nativeCapture')}>
               <Switch checked={nativeCapture} labelledBy="native-capture"

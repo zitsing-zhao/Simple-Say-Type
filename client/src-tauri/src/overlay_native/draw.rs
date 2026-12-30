@@ -1,4 +1,5 @@
 //! CSS-pixel layout. The same renderer feeds the window and the off-screen test.
+//! What each state shows: docs/DESIGN_GUIDELINE.md, chapter 7. The web bar must look the same.
 use super::canvas::{rect, Canvas, Font, Text};
 use super::scene::{design, Button, Scene, BARS};
 use crate::recorder::overlay_api::{Listening, Tone, View};
@@ -6,7 +7,6 @@ use windows::core::Result;
 
 const TITLE: Font = Font(14., 700);
 const BODY: Font = Font(14., 400);
-const SMALL: Font = Font(12., 400);
 
 // Dark in both Windows modes. Same values as client/src/overlay/overlay.css;
 // client/src/simple/designValues.test.ts compares them.
@@ -19,12 +19,31 @@ const RECORDING: u32 = 0xff6b78;
 const ERROR: u32 = 0xff9b9f;
 const WARNING: u32 = 0xf2c46d;
 const ACCENT: u32 = 0x8ad6ba;
+const ON_ACCENT: u32 = 0x08382a;
 
-fn ink(tone: Tone) -> u32 {
-    match tone {
-        Tone::Info => TEXT,
-        Tone::Warn => WARNING,
-        Tone::Error => ERROR,
+const GAP: f32 = 8.;
+const WAVE: usize = 10; // bars of 2 px, 2 px apart
+
+/// One thing in the bar, from left to right.
+enum Part {
+    /// Red while the microphone is on, a gray ring before that.
+    Dot(bool),
+    Wave,
+    /// Text, the room it gets and its color. In more room than it needs it stands at the right.
+    Words(Text, f32, u32),
+    Working,
+    Problem(u32),
+}
+
+impl Part {
+    fn width(&self) -> f32 {
+        match self {
+            Part::Dot(_) => 8.,
+            Part::Wave => WAVE as f32 * 4. - 2.,
+            Part::Words(text, room, _) => text.width.max(*room),
+            Part::Working => 14.,
+            Part::Problem(_) => 16.,
+        }
     }
 }
 
@@ -33,13 +52,14 @@ struct Painter<'a> {
     scene: &'a Scene,
     center: f32,
     bottom: f32,
-    phase: f32,
+    turn: f32,
 }
 
-pub fn render(c: &Canvas, scene: &Scene, phase: f32) -> Result<()> {
+/// `turn`: where the working ring is, 0 to 1.
+pub fn render(c: &Canvas, scene: &Scene, turn: f32) -> Result<()> {
     let Some(view) = &scene.view else { return Ok(()) };
     let (width, height) = design(view);
-    let painter = Painter { c, scene, center: width / 2., bottom: height - 16., phase };
+    let painter = Painter { c, scene, center: width / 2., bottom: height - 16., turn };
     c.frame(|| painter.draw(view))
 }
 
@@ -52,9 +72,22 @@ pub(super) fn tail(text: &str) -> &str {
     &text[text.char_indices().rev().nth(511).map_or(0, |(i, _)| i)..]
 }
 
+fn clock(sec: u32) -> String {
+    format!("{}:{:02}", sec / 60, sec % 60)
+}
+
 impl Painter<'_> {
-    fn label(&self, text: &str, font: Font, width: f32) -> Result<Text> {
-        self.c.layout(head(text), font, width, 18., Some(1))
+    fn line(&self, text: &str, font: Font, width: f32) -> Result<Text> {
+        self.c.layout(head(text), font, width, 20., Some(1))
+    }
+
+    fn words(&self, text: &str, rgb: u32) -> Result<Part> {
+        Ok(Part::Words(self.line(text, BODY, self.center * 2. - 72.)?, 0., rgb))
+    }
+
+    /// Digits are equally wide, so a running clock does not move the bar.
+    fn time(&self, sec: u32) -> Result<Part> {
+        Ok(Part::Words(self.line(&clock(sec), BODY, 60.)?, 30., TEXT_MUTED))
     }
 
     fn panel(&self, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -74,240 +107,157 @@ impl Painter<'_> {
         self.c.fill(rect(x + 1., y + 1., w - 2., h - 2.), r - 1., BG, 1.);
     }
 
-    fn pill(&self, inner: f32) -> (f32, f32) {
-        let x = self.center - inner / 2.;
-        self.panel(x - 14., self.bottom - 36., inner + 28., 36., 18.);
-        (x, self.bottom - 18.)
-    }
-
-    fn spark(&self, x: f32, y: f32) {
-        for (cx, cy, r) in [(x + 5., y + 1., 5.), (x + 10., y - 4., 2.)] {
-            self.c.line((cx - r, cy), (cx + r, cy), TEXT_MUTED, 1.5);
-            self.c.line((cx, cy - r), (cx, cy + r), TEXT_MUTED, 1.5);
-            self.c.fill(rect(cx - r * 0.4, cy - r * 0.4, r * 0.8, r * 0.8), 2., TEXT_MUTED, 1.);
-        }
-    }
-
-    fn above(&self, mode: Option<&str>, mic: Option<&str>, caption: Option<&str>) -> Result<()> {
-        let mut y = self.bottom - 36.;
-        if let Some(value) = caption {
-            // Fixed three-line viewport even before the first partial. Wrap in
-            // DirectWrite and clip the top so the newest baseline stays put.
-            y -= 96.;
-            let value = tail(value.trim());
-            let empty = value.is_empty();
-            let text = self.c.layout(if empty { "Listening…" } else { value }, BODY, 410., 24., None)?;
-            let x = self.center - 220.;
-            self.panel(x, y, 440., 88., 16.);
-            if empty {
-                self.c.text(&text, self.center - text.width / 2., y + 32., TEXT_MUTED);
-            } else {
-                self.c.caption(&text, rect(x + 15., y + 8., 410., 72.), TEXT, TEXT_MUTED);
-            }
-        }
-        for (hint, icon) in [(mic, false), (mode, true)] {
-            if let Some(label) = hint.filter(|s| !s.trim().is_empty()) {
-                let text = self.label(label, SMALL, 406.)?;
-                let prefix = if icon { 18. } else { 0. };
-                let width = text.width + 20. + prefix;
-                let x = self.center - width / 2.;
-                y -= 34.;
-                self.panel(x, y, width, 26., 13.);
-                if icon {
-                    self.spark(x + 10., y + 13.);
+    fn bar(&self, parts: Vec<Part>) -> Result<()> {
+        let inner = parts.iter().map(Part::width).sum::<f32>() + GAP * (parts.len() - 1) as f32;
+        let (mut x, y) = (self.center - inner / 2., self.bottom - 18.);
+        self.panel(x - 14., y - 18., inner + 28., 36., 18.);
+        for part in &parts {
+            match part {
+                Part::Dot(true) => self.c.fill(rect(x, y - 4., 8., 8.), 4., RECORDING, 1.),
+                Part::Dot(false) => self.c.ring((x + 4., y), 3.25, TEXT_MUTED, 1.5),
+                Part::Wave => self.wave(x, y),
+                Part::Words(text, _, rgb) => {
+                    self.c.text(text, x + part.width() - text.width, y - 10., *rgb);
                 }
-                self.c.text(&text, x + 10. + prefix, y + 4., TEXT);
+                Part::Working => {
+                    self.c.ring((x + 7., y), 5.25, BORDER, 1.53);
+                    self.c.quarter((x + 7., y), 5.25, self.turn, TEXT, 1.53)?;
+                }
+                Part::Problem(rgb) => {
+                    self.c.ring((x + 8., y), 6.5, *rgb, 1.75);
+                    self.c.line((x + 8., y - 3.2), (x + 8., y + 0.5), *rgb, 1.75);
+                    self.c.line((x + 8., y + 3.), (x + 8., y + 3.1), *rgb, 1.75);
+                }
             }
+            x += part.width() + GAP;
         }
         Ok(())
+    }
+
+    fn wave(&self, x: f32, y: f32) {
+        for i in 0..WAVE {
+            let bars = &self.scene.bars[i * BARS / WAVE..(i + 1) * BARS / WAVE];
+            let h = (0.89 * bars.iter().sum::<f32>() / bars.len() as f32).clamp(3., 16.);
+            self.c.fill(rect(x + i as f32 * 4., y - h / 2., 2., h), 1., TEXT_MUTED, 1.);
+        }
     }
 
     fn draw(&self, view: &View) -> Result<()> {
         match view {
-            View::Waiting { mode, reserve_caption } => {
-                self.above(mode.as_deref(), None, reserve_caption.then_some(""))?;
-                let label = self.label("Preparing mic", SMALL, 200.)?;
-                let (x, y) = self.pill(label.width + 25.);
-                for i in 0..3 {
-                    let a = 0.57 + 0.25 * (self.phase * 7.85 - i as f32 * 0.86).sin();
-                    self.c.fill(rect(x + i as f32 * 7., y - 1.5, 3., 3.), 1.5, TEXT_MUTED, a);
+            View::Waiting { mode, .. } => {
+                let mut parts = vec![Part::Dot(false)];
+                if let Some(mode) = mode {
+                    parts.push(self.words(mode, TEXT)?);
                 }
-                self.c.text(&label, x + 25., y - 9., TEXT);
-            }
-            View::Listening(l) => {
-                self.above(l.mode.as_deref(), l.mic_hint.as_deref(), l.caption.as_deref())?;
-                self.listen(l)?;
-            }
-            View::Thinking { label, ai, mode } => {
-                self.above(mode.as_deref(), None, None)?;
-                let text = self.label(label, SMALL, 262.)?;
-                let gap = if *ai { 62. } else { 44. };
-                let (x, y) = self.pill(text.width + gap);
-                self.c.fill(rect(x, y - 2., 36., 4.), 2., SURFACE, 1.);
-                let offset = 11. * (1. - (self.phase * 3.8).cos());
-                self.c.fill(rect(x + offset, y - 2., 14., 4.), 2., TEXT_MUTED, 1.);
-                if *ai {
-                    self.spark(x + 44., y);
+                if self.scene.slow {
+                    parts.push(self.words("Starting microphone", TEXT)?);
+                } else {
+                    parts.extend([Part::Wave, self.time(0)?]);
                 }
-                self.c.text(&text, x + gap, y - 9., TEXT);
+                self.bar(parts)
             }
-            View::Toast { tone, text } => self.toast(*tone, text)?,
-            View::Card { hint, text, allow_app } => self.card(hint, text, allow_app.is_some())?,
+            View::Listening(l) => self.listening(l),
+            View::Thinking { label } => self.bar(vec![Part::Working, self.words(label, TEXT)?]),
+            View::Toast { tone, text } => self.toast(*tone, text),
+            View::Card { title, hint, tone, text, allow_app } => {
+                self.card(title, hint, *tone, text, allow_app.is_some())
+            }
         }
-        Ok(())
     }
 
     fn toast(&self, tone: Tone, text: &str) -> Result<()> {
-        let label = self.label(text, SMALL, 302.)?;
-        let icon = tone != Tone::Info;
-        let (x, y) = self.pill(label.width + if icon { 20. } else { 0. });
-        let color = ink(tone);
-        if icon {
-            self.c.fill(rect(x, y - 7., 14., 14.), 7., color, 1.);
-            self.c.fill(rect(x + 1.5, y - 5.5, 11., 11.), 5.5, BG, 1.);
-            self.c.line((x + 7., y - 3.5), (x + 7., y + 1.), color, 1.5);
-            self.c.fill(rect(x + 6.2, y + 2.2, 1.6, 1.6), 0.8, color, 1.);
-        }
-        self.c.text(&label, x + if icon { 20. } else { 0. }, y - 9., color);
-        Ok(())
+        let words = self.words(text, TEXT)?;
+        self.bar(match tone {
+            Tone::Info => vec![words],
+            Tone::Warn => vec![Part::Problem(WARNING), words],
+            Tone::Error => vec![Part::Problem(ERROR), words],
+        })
     }
 
-    fn listen(&self, l: &Listening) -> Result<()> {
+    fn listening(&self, l: &Listening) -> Result<()> {
+        if let Some(caption) = l.caption.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            self.caption(caption)?;
+        }
         if let Some((Tone::Error, message)) = &l.warning {
             return self.toast(Tone::Error, message);
         }
-        let countdown = l.remaining_sec.is_some();
-        let n = match (l.warning.is_some(), countdown) {
-            (false, false) => 10,
-            (true, true) => 5,
-            _ => 6,
-        };
-        let meter = n as f32 * 4. - 2.;
-        let timer = if l.show_duration || countdown {
-            let time =
-                l.remaining_sec.map_or_else(|| format!("{}s", l.elapsed_sec), |s| format!("{s}s left"));
-            Some(self.label(&time, SMALL, 108.)?)
-        } else {
-            None
-        };
-        let time_width = timer.as_ref().map_or(0., |t| t.width.max(30.) + 8.);
-        let (message, color) = match &l.warning {
-            Some((tone, message)) => (message.as_str(), ink(*tone)),
-            None => ("Listening", TEXT),
-        };
-        let label = self.label(message, SMALL, 322. - 24. - meter - time_width)?;
-        let (mut x, y) = self.pill(24. + label.width + meter + time_width);
-        self.c.fill(rect(x, y - 4., 8., 8.), 4., RECORDING, 1.);
-        x += 16.;
-        if l.warning.is_none() {
-            self.c.text(&label, x, y - 9., color);
-            x += label.width + 8.;
+        let mut parts = vec![Part::Dot(true)];
+        if let Some(mode) = &l.mode {
+            parts.push(self.words(mode, TEXT)?);
         }
-        for i in 0..n {
-            let bars = &self.scene.bars[i * BARS / n..(i + 1) * BARS / n];
-            let h = (0.85 * bars.iter().sum::<f32>() / bars.len() as f32).clamp(3., 15.);
-            self.c.fill(
-                rect(x + i as f32 * 4., y - h / 2., 2., h),
-                1.,
-                TEXT_MUTED,
-                0.34 + (h - 3.) / 12. * 0.62,
-            );
+        parts.push(Part::Wave);
+        if let Some((_, hint)) = &l.warning {
+            parts.push(self.words(hint, WARNING)?);
+        } else if let Some(left) = l.remaining_sec {
+            parts.push(self.words(&format!("{} left", clock(left)), WARNING)?);
+        } else if l.show_duration {
+            parts.push(self.time(l.elapsed_sec)?);
         }
-        x += meter + 8.;
-        if let Some(t) = timer {
-            self.c.text(
-                &t,
-                x + time_width - 8. - t.width,
-                y - 9.,
-                if countdown { WARNING } else { TEXT_MUTED },
-            );
-            x += time_width;
-        }
-        if l.warning.is_some() {
-            self.c.text(&label, x, y - 9., color);
-        }
+        self.bar(parts)
+    }
+
+    /// Grows upward to three lines. After that the oldest line leaves.
+    fn caption(&self, words: &str) -> Result<()> {
+        let text = self.c.layout(tail(words), BODY, 408., 24., None)?;
+        let height = text.height.clamp(24., 72.);
+        let (x, y) = (self.center - 220., self.bottom - 36. - GAP - height - 20.);
+        self.panel(x, y, 440., height + 20., 16.);
+        self.c.caption(&text, rect(x + 16., y + 10., 408., height), TEXT);
         Ok(())
     }
 
-    fn card(&self, hint: &str, text: &str, allow: bool) -> Result<()> {
-        let hint = self.c.layout(head(hint), SMALL, if allow { 174. } else { 354. }, 16., Some(3))?;
-        let header = 18. + hint.height.clamp(16., 48.);
-        let lines = if header > 50. { 3 } else { 4 };
+    fn card(&self, title: &str, hint: &str, tone: Tone, text: &str, allow: bool) -> Result<()> {
         // The web preview collapses whitespace. Hard paragraph breaks can
         // otherwise suppress DirectWrite's trimming sign on a short final line.
-        let preview_text = head(text).split_whitespace().collect::<Vec<_>>().join(" ");
-        let body = self.c.layout(&preview_text, BODY, 458., 24., Some(lines))?;
-        let preview = body.height.clamp(24., lines as f32 * 24.) + 22.;
-        let y = self.bottom - 28. - header - 12. - preview;
-        self.c.card_top.set(y);
-        self.panel(0., y, 520., self.bottom - y, 16.);
-        let title = self.label("Transcript", TITLE, 170.)?;
-        self.c.text(&title, 16., y + 13., TEXT);
-        self.c.text(&hint, 16., y + 32., TEXT_MUTED);
+        let preview = head(text).split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = self.c.layout(&preview, BODY, 464., 24., Some(4))?;
+        let field = body.height.clamp(24., 96.) + 20.;
+        let y = self.bottom - 128. - field;
+        self.panel(0., y, 520., 128. + field, 16.);
+        self.c.text(&self.line(title, TITLE, 488.)?, 16., y + 16., TEXT);
+        let ink = if tone == Tone::Info { TEXT_MUTED } else { ERROR };
+        self.c.text(&self.line(hint, BODY, 488.)?, 16., y + 36., ink);
+        self.c.fill(rect(16., y + 68., 488., field), 10., SURFACE, 1.);
+        self.c.text(&body, 28., y + 78., TEXT);
         for (button, left, width) in BUTTONS {
-            if button == Button::Allow && !allow {
-                continue;
+            if button != Button::Allow || allow {
+                self.button(button, left, self.bottom - 48., width)?;
             }
-            self.button(button, left, y + 14., width)?;
         }
-        let top = self.bottom - 14. - preview;
-        self.c.fill(rect(16., top, 488., preview), 10., BORDER, 1.);
-        self.c.fill(rect(17., top + 1., 486., preview - 2.), 9., SURFACE, 1.);
-        self.c.text(&body, 29., top + 11., TEXT);
         Ok(())
     }
 
     fn button(&self, button: Button, x: f32, y: f32, width: f32) -> Result<()> {
+        let (label, font, ink) = match button {
+            Button::Allow => ("Inserted, don’t show again", BODY, TEXT),
+            Button::Close => ("Close", BODY, TEXT),
+            Button::Copy => ("Copy", TITLE, ON_ACCENT),
+        };
+        if button == Button::Copy {
+            self.c.fill(rect(x, y, width, 32.), 16., ACCENT, 1.);
+        } else {
+            self.c.fill(rect(x, y, width, 32.), 16., TEXT_MUTED, 1.);
+            self.c.fill(rect(x + 1., y + 1., width - 2., 30.), 15., BG, 1.);
+        }
         let state = &self.scene.buttons;
-        let hot = state.hover == Some(button);
-        let pressed = hot && state.down == Some(button);
-        let copied = button == Button::Copy && state.copied;
-        let ink = if copied { ACCENT } else { TEXT };
-        let bg = if pressed {
-            BORDER
-        } else if hot {
-            SURFACE
-        } else {
-            BG
-        };
-        self.c.fill(rect(x, y, width, 32.), 16., if copied { ACCENT } else { TEXT_MUTED }, 1.);
-        self.c.fill(rect(x + 1., y + 1., width - 2., 30.), 15., bg, 1.);
-        let cy = y + 16. + if pressed { 1. } else { 0. };
-        if button == Button::Close {
-            self.c.line((x + 11., cy - 5.), (x + 21., cy + 5.), ink, 1.6);
-            self.c.line((x + 11., cy + 5.), (x + 21., cy - 5.), ink, 1.6);
-            return Ok(());
+        if state.hover == Some(button) {
+            let alpha = if state.down == Some(button) { 0.12 } else { 0.08 };
+            self.c.fill(rect(x, y, width, 32.), 16., ink, alpha);
         }
-        let label = if button == Button::Allow {
-            "Inserted, don't show again"
-        } else if copied {
-            "Copied"
-        } else {
-            "Copy"
-        };
-        let text = self.label(label, SMALL, width - 10.)?;
-        let icon = if button == Button::Copy { 20. } else { 0. };
-        let left = x + (width - text.width - icon) / 2.;
-        if copied {
-            self.c.line((left, cy), (left + 5., cy + 4.), ink, 1.8);
-            self.c.line((left + 5., cy + 4.), (left + 13., cy - 5.), ink, 1.8);
-        } else if button == Button::Copy {
-            for offset in [0., 4.] {
-                self.c.fill(rect(left + offset, cy - 7. + offset, 10., 10.), 2., ink, 1.);
-                self.c.fill(rect(left + offset + 1.4, cy - 5.6 + offset, 7.2, 7.2), 1., bg, 1.);
-            }
-        }
-        self.c.text(&text, left + icon, cy - 9., ink);
+        let text = self.line(label, font, width)?;
+        self.c.text(&text, x + (width - text.width) / 2., y + 6., ink);
         Ok(())
     }
 }
 
+/// Left edge and width.
 const BUTTONS: [(Button, f32, f32); 3] =
-    [(Button::Allow, 202., 172.), (Button::Copy, 380., 86.), (Button::Close, 472., 32.)];
+    [(Button::Allow, 16., 200.), (Button::Close, 360., 68.), (Button::Copy, 436., 68.)];
 
-pub fn hit(canvas: &Canvas, scene: &Scene, x: f32, y: f32) -> Option<Button> {
-    let Some(View::Card { allow_app, .. }) = &scene.view else { return None };
-    if !(14.0..46.0).contains(&(y - canvas.card_top.get())) {
+pub fn hit(scene: &Scene, x: f32, y: f32) -> Option<Button> {
+    let Some(view @ View::Card { allow_app, .. }) = &scene.view else { return None };
+    let top = design(view).1 - 16. - 48.;
+    if !(top..top + 32.).contains(&y) {
         return None;
     }
     BUTTONS.into_iter().find_map(|(button, left, width)| {

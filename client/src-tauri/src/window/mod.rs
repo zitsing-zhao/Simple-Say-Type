@@ -16,7 +16,7 @@ const OVERLAY_DEFAULT_BASE_WIDTH: f64 = 360.0;
 // 日后给胶囊加一根边框都会把顶部裁平——这就是 Windows「文本大小」123% 时的故障现场。
 const OVERLAY_BASE_HEIGHT: f64 = 64.0;
 const OVERLAY_FALLBACK_WIDTH: f64 = 520.0;
-const OVERLAY_FALLBACK_HEIGHT: f64 = 224.0;
+const OVERLAY_FALLBACK_HEIGHT: f64 = 264.0;
 /// 识别失败卡片：比结果卡矮，因为它没有文本预览区，只有标题 + 原因 + 可能一行恢复提示。
 /// **必须是可交互布局**（见 is_interactive）——它上面有关闭按钮，而非交互布局是点击
 /// 穿透的，按钮会点不到。
@@ -1631,8 +1631,8 @@ mod tests {
     const SCALE: f64 = 1.5;
     /// Windows 设置 → 辅助功能 → 文本大小 123% 时实测的额外缩放（dpr 1.8427 / scale 1.5）。
     const TEXT_SCALE_123: f64 = 1.2285;
-    /// 胶囊的 `min-height: 38px`（Overlay.tsx）。CSS 改了这里会先红，正是想要的效果。
-    const OVERLAY_PILL_MIN_HEIGHT: f64 = 38.0;
+    /// 胶囊的 `height: 36px`（overlay.css）。CSS 改了这里会先红，正是想要的效果。
+    const OVERLAY_PILL_MIN_HEIGHT: f64 = 36.0;
 
     /// 胶囊在 webview 里需要的 CSS 高度：根节点 pb-4 + 胶囊 min-height。
     fn required_css_height() -> f64 {
@@ -1688,11 +1688,11 @@ mod tests {
     #[test]
     fn every_layout_fits_its_content_under_os_text_scale() {
         // 各布局在 webview 里需要的 CSS 高度（pb-4 + 内容），内容高取实测值。
-        // 兜底卡片 206（提示一行 + 正文 max-h-24 撑满；以前写的 149 是短文字时量的）、输入源条 30 + gap 8、流式气泡 110 + gap 8 都来自现场日志/CSS。
+        // 兜底卡片 244（标题 20 + 原因 20 + 正文 4 行 116 + 按钮 32 + 间距 56）、输入源条 30 + gap 8、流式气泡 110 + gap 8 都来自现场日志/CSS。
         let cases = [
             ("base", OverlayLayout::Base, required_css_height()),
             ("mic_hint", OverlayLayout::BaseWithMicHint, required_css_height() + 8.0 + 30.0),
-            ("fallback", OverlayLayout::Fallback, OVERLAY_ROOT_PADDING_BOTTOM + 206.0),
+            ("fallback", OverlayLayout::Fallback, OVERLAY_ROOT_PADDING_BOTTOM + 244.0),
             // 失败卡：py-4(32) + 标题 20 + 原因**最多三行** 60 + 恢复提示 20
             //        + 两处间距 12 + 边框 2 ≈ 146
             //

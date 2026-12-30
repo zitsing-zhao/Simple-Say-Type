@@ -13,7 +13,7 @@ import { DictationTab } from './DictationTab'
 import { DictionaryTab } from './DictionaryTab'
 import { GeneralTab } from './GeneralTab'
 import { QUOTA_WARNING } from '@/services/transcription/quotaFallback'
-import { NATIVE_MIC_KEY } from './nativeMode'
+import { NATIVE_MIC_KEY, useLowMemoryMode } from './nativeMode'
 import { PolishTab, type AiAccessWarning } from './PolishTab'
 import { useSpeechModel } from './useSpeechModel'
 import './simple.css'
@@ -42,6 +42,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
   const [mic, setMic] = useState('')
   const [mics, setMics] = useState<MediaDeviceInfo[]>([])
   const [autoStart, setAutoStart] = useState(false)
+  const [settingsRead, setSettingsRead] = useState(false)
   const [aiWarning, setAiWarning] = useState<AiAccessWarning | null>(null)
 
   const { state: modelState, download: downloadModel } = useSpeechModel()
@@ -81,7 +82,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
       setDictateKey(dictate)
       setEditKey(edit)
       setMic(normalizeSelectedMicId(selected))
-    })
+    }).finally(() => setSettingsRead(true))
     void bridge.getAutoLaunch().then(setAutoStart).catch(() => { })
     // Never opens the microphone in native mode; the browser list has to, to learn the names.
     ;(native ? listNativeInputs().then(nativeInputsAsMediaDevices) : listMicrophones()).then(setMics).catch(() => { })
@@ -136,6 +137,7 @@ export default function SimpleApp({ native }: { native: boolean }) {
   }
 
   const micLabel = mics.find((device) => device.deviceId === mic)?.label ?? ''
+  const lowMemory = useLowMemoryMode(mic, micLabel)
   const micOptions = buildMicOptions(mics, mic, {
     systemDefault: t('mic.systemDefault'),
     systemDefaultWith: (device) => t('mic.systemDefaultWith', { device }),
@@ -207,38 +209,41 @@ export default function SimpleApp({ native }: { native: boolean }) {
         </div>
       </nav>
 
-      <main
-        key={activeTab}
-        id={`panel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`tab-${activeTab}`}
-        className="simple-panel"
-      >
-        {activeTab === 'dictation' && (
-          <DictationTab
-            native={native}
-            modelState={modelState}
-            onDownloadModel={() => { void downloadModel() }}
-            dictateKey={dictateKey}
-            editKey={editKey}
-            mic={mic}
-            micLabel={micLabel}
-            micOptions={micOptions}
-            onChangeKey={(setting, value) => { void changeKey(setting, value) }}
-            onChangeMic={(value) => { void changeMic(value) }}
-          />
-        )}
-        {activeTab === 'polish' && <PolishTab warning={aiWarning} onClearWarning={clearAiWarning} />}
-        {activeTab === 'dictionary' && <DictionaryTab />}
-        {activeTab === 'general' && (
-          <GeneralTab
-            mic={mic}
-            micLabel={micLabel}
-            autoStart={autoStart}
-            onToggleAutoStart={() => { void toggleAutoStart() }}
-          />
-        )}
-      </main>
+      {/* Every tab stays built, so a switch never shows a default until the saved setting is read again. */}
+      {settingsRead && TABS.map(({ id }) => (
+        <main
+          key={id}
+          id={`panel-${id}`}
+          role="tabpanel"
+          aria-labelledby={`tab-${id}`}
+          className="simple-panel"
+          hidden={activeTab !== id}
+        >
+          {id === 'dictation' && (
+            <DictationTab
+              native={native}
+              lowMemory={lowMemory}
+              modelState={modelState}
+              onDownloadModel={() => { void downloadModel() }}
+              dictateKey={dictateKey}
+              editKey={editKey}
+              mic={mic}
+              micOptions={micOptions}
+              onChangeKey={(setting, value) => { void changeKey(setting, value) }}
+              onChangeMic={(value) => { void changeMic(value) }}
+            />
+          )}
+          {id === 'polish' && <PolishTab warning={aiWarning} onClearWarning={clearAiWarning} />}
+          {id === 'dictionary' && <DictionaryTab />}
+          {id === 'general' && (
+            <GeneralTab
+              lowMemory={lowMemory}
+              autoStart={autoStart}
+              onToggleAutoStart={() => { void toggleAutoStart() }}
+            />
+          )}
+        </main>
+      ))}
     </div>
   )
 }

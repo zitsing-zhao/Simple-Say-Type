@@ -101,7 +101,7 @@ impl Settings {
             .clamp(0., 300.);
         Ok(Self {
             engine: Engine::read(db),
-            mic: microphone(db).map_err(|_| "Select a Windows microphone in Settings")?,
+            mic: microphone(db).map_err(|_| "Select a microphone in Settings")?,
             captions: flag(db, "streamingDisplayEnabled", true),
             protect: flag(db, "protectClipboard", true),
             style,
